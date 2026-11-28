@@ -4,6 +4,50 @@ All notable changes to Video Plucker (Desktop) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.1.0] - <PII type="DATE" id="107"/>
+
+### Added
+- Native crash reporting via the Sentry Rust SDK. The DSN is compiled in from the
+  repository's `SENTRY_DSN` secret (or supplied at runtime with `VP_SENTRY_DSN`); panics
+  and explicit errors are captured, with release and environment tags. No cookies or
+  video URLs are attached.
+
+### Fixed
+- A Saved-site filter that became invalid after cookies expired could index past the end
+  of the connected-site list and crash the UI thread. The index is now bounds-checked and
+  clamped when the list changes.
+- Per-site Saved fetch failures are shown again instead of silently looking like an empty
+  screen — this is what made a failed Twitter/X refresh look like a crash.
+- The Linux desktop entry now declares `StartupWMClass=yt-plucker` so dock pins group with
+  the running window. CI asserts the `.deb` contains a valid entry ID, the app icons and
+  the cache-refresh `postinst`, preventing a repeat of the v5/v6.0 launcher regression.
+
+### Note
+- The `xkbcommon … en_NG` Compose message is a benign locale warning from winit (it only
+  affects dead-key input), and the Mesa Bay Trail Vulkan warning comes from the Intel
+  driver; neither is a crash. Rune's default adapter selection is unchanged in this release.
+
+## [6.0.2] - 2026-11-24
+
+### Fixed
+- Upgrades now migrate the 5.x webview localStorage: the old night-owl theme
+  becomes dark and previously accepted terms are honoured, without a first-run
+  prompt or a theme reset.
+- Linux `.deb` packages now ship the app icon at 32, 128, 256 and 256@2 sizes,
+  refresh the desktop/icon caches, and restore the 5.x launcher ID
+  (`video-plucker.desktop`) so pinned dock items keep their icon. The old
+  `yt-plucker.desktop` remains as a hidden scheme-handler alias.
+- The Windows NSIS installer and uninstaller use the app icon.
+
+## [6.0.1] - 2026-11-24
+
+### Fixed
+- Upgrades from 5.x now keep their settings: the Rune app reads the flat
+  Tauri store format again and no longer resets config when new keys are absent.
+- Saved plucks and the queue stored as keyed objects by 5.x are restored.
+- The History screen loads `history.json` on launch instead of showing an empty
+  list until the next download finishes.
+
 ## [6.0.0] - 2026-11-24
 
 ### Changed

@@ -70,7 +70,7 @@ pub struct Tile {
     pub status: String,
     pub meta: Option<Meta>,
     pub selected: bool,
-    pub dup: Option<crate::ledger::DuplicateMatch>,
+    pub dup: Option<DupView>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -210,6 +210,15 @@ pub struct SiteRow {
     pub name: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DupView {
+    #[serde(default)] pub title: String,
+    #[serde(default)] pub file_name: String,
+    #[serde(default)] pub source: String,
+    pub downloaded_at: Option<i64>,
+}
+
 fn from_value<T: DeserializeOwned>(v: &Value) -> Option<T> {
     serde_json::from_value(v.clone()).ok()
 }
@@ -227,6 +236,7 @@ pub struct AppState {
     pub jobs: Vec<Job>,
     pub queue: Vec<QueueItem>,
     pub history: Vec<Value>,
+    pub history_rows: Vec<Value>,
     pub cookies: Vec<CookieRow>,
     pub cookie_name: TextEdit,
     pub sites: Vec<SiteRow>,
@@ -248,16 +258,20 @@ pub struct AppState {
     pub update: Option<updater::UpdateInfo>,
     pub toast: Option<String>,
     pub busy: String,
-    pub rx: Option<compat::Receiver>,
+    pub rx: Option<compat::UiReceiver>,
     pub engine: String,
 }
 
 const TRANSLATIONS: [&str; 2] = ["sub", "dup"];
 
 impl AppState {
-    pub fn new(rx: compat::Receiver) -> Self {
+    pub fn new(rx: compat::UiReceiver) -> Self {
         let settings = settings::load();
         let history = settings::load_records("plucks.json");
+        let history_rows = crate::history::history_entries(compat::app_handle())
+            .into_iter()
+            .filter_map(|h| serde_json::to_value(h).ok())
+            .collect();
         let queue = settings::load_records("queue.json")
             .iter()
             .filter_map(QueueItem::from_value)
@@ -280,6 +294,7 @@ impl AppState {
             jobs: history.iter().filter_map(|v| from_value(v)).collect(),
             queue,
             history,
+            history_rows,
             cookies,
             cookie_name: TextEdit::new(""),
             sites: crate::extractors::searchable_sites()
@@ -547,7 +562,10 @@ pub fn clear_finished(s: &mut AppState) {
 }
 
 pub fn refresh_history(s: &mut AppState) {
-    s.history = history::history_entries(compat::app_handle());
+    s.history_rows = history::history_entries(compat::app_handle())
+        .into_iter()
+        .filter_map(|h| serde_json::to_value(h).ok())
+        .collect();
 }
 
 pub fn run_search(s: &mut AppState) {
@@ -644,7 +662,7 @@ pub fn download_selection(s: &mut AppState) {
 
 pub fn load_saved(s: &mut AppState) {
     compat::async_runtime::spawn(async move {
-        match search_commands::list_youtube_lists(compat::app_handle()).await {
+        match crate::bookmarks::list_youtube_lists(compat::app_handle()).await {
             Ok(lists) => emit_ui(
                 "ui://lists",
                 serde_json::to_value(lists).unwrap_or(Value::Null),
@@ -655,11 +673,15 @@ pub fn load_saved(s: &mut AppState) {
     let sites: Option<Vec<String>> = if s.saved_sites.is_empty() {
         None
     } else {
-        Some(vec![s.saved_sites[s.saved_site_index].clone()])
+        // The connected-site list can shrink between refreshes when a cookie expires.
+        // An unchecked index here used to panic on the UI thread and exit the process.
+        s.saved_sites
+            .get(s.saved_site_index)
+            .map(|site| vec![site.clone()])
     };
     let list = s.youtube_lists.get(s.youtube_list_index).map(|x| x.0.clone());
     compat::async_runtime::spawn(async move {
-        match search_commands::fetch_saved(compat::app_handle(), sites, list).await {
+        match crate::bookmarks::fetch_saved(compat::app_handle(), sites, list).await {
             Ok(snapshot) => emit_ui("ui://saved", serde_json::to_value(snapshot).unwrap_or(Value::Null)),
             Err(e) => emit_ui("ui://saved-error", Value::String(e)),
         }
@@ -824,6 +846,19 @@ pub fn apply_event(s: &mut AppState, event: UiEvent) {
         "ui://saved" => {
             s.saved = p.get("items").and_then(from_value).unwrap_or_default();
             s.saved_sites = p.get("connectedSites").and_then(from_value).unwrap_or_default();
+            // A smaller list must not leave a dangling picker selection behind.
+            if s.saved_sites.is_empty() {
+                s.saved_site_index = 0;
+            } else if s.saved_site_index >= s.saved_sites.len() {
+                s.saved_site_index = s.saved_sites.len() - 1;
+            }
+            // The old JS showed per-site fetch failures; dropping them here made an X
+            // login expiry look like an empty Saved screen (or an unexplained crash).
+            if let Some(failures) = p.get("failures").and_then(|v| v.as_object()) {
+                if let Some((site, message)) = failures.iter().next() {
+                    s.toast(format!("{site}: {}", message.as_str().unwrap_or("Could not load")));
+                }
+            }
         }
         "ui://lists" => {
             #[derive(Deserialize)]
@@ -875,7 +910,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .key("titlebar")
             .h(40.0)
             .w_full()
-            .px(space::S4)
+            .px(space::S3)
             .center_y()
             .justify_between()
             .fill(t.card)
@@ -885,12 +920,6 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                     .font(type_::TITLE)
                     .color(t.text),
             )
-            .child(
-                text(if s.busy.is_empty() { s.engine.clone() } else { s.busy.clone() })
-                    .key("busy")
-                    .font(type_::LABEL)
-                    .color(t.text_secondary),
-            ),
     );
 
     let mut body = row().key("body").grow(1.0).min_h(0.0);
@@ -899,7 +928,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .key("rail")
         .w(180.0)
         .h_full()
-        .py(space::S4)
+        .py(space::S3)
         .px(space::S2)
         .gap(space::S1)
         .fill(t.card);
@@ -938,8 +967,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .key("content")
             .grow(1.0)
             .min_h(0.0)
-            .px(space::S5)
-            .py(space::S4)
+            .px(space::S6)
+            .py(space::S3)
             .gap(space::S3)
             .child(content),
     );
@@ -952,7 +981,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .key("statusbar")
             .h(28.0)
             .w_full()
-            .px(space::S4)
+            .px(space::S3)
             .center_y()
             .justify_between()
             .fill(t.card)
@@ -962,7 +991,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                     .gap(space::S2)
                     .center_y()
                     .child(el().key("engine-dot").size(7.0, 7.0).radius(4.0).fill(accent()))
-                    .child(text(s.engine.clone()).font(type_::LABEL).color(t.text_secondary)),
+                    .child(text(if s.busy.is_empty() { s.engine.clone() } else { s.busy.clone() }).font(type_::LABEL).color(t.text_secondary)),
             )
             .child(text(format!("{active} active · {}", s.settings.dest_dir)).font(type_::LABEL).color(t.text_secondary))
             .child(text(env!("CARGO_PKG_VERSION")).font(type_::LABEL).color(t.text_secondary)),
@@ -973,7 +1002,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             el()
                 .key("toast")
                 .absolute(0.0, 44.0)
-                .px(space::S4)
+                .px(space::S3)
                 .py(space::S2)
                 .radius(radius::MD)
                 .fill(t.card)
@@ -994,7 +1023,7 @@ fn section_title(title: &str, t: tok::Theme) -> El {
     text(title.to_string()).key("section-title").font(type_::TITLE).color(t.text)
 }
 
-fn button(key: &'static str, label: &str, t: tok::Theme, primary: bool, action: fn(&mut AppState)) -> El {
+fn button(key: &'static str, label: &str, t: tok::Theme, primary: bool, action: impl Fn(&mut AppState) + 'static) -> El {
     el()
         .key(key)
         .role("button")
@@ -1023,11 +1052,11 @@ fn picker(
     current: usize,
     is_open: bool,
     t: tok::Theme,
-    choose: fn(&mut AppState, usize),
+    choose: impl Fn(&mut AppState, usize) + Clone + 'static,
 ) -> El {
     let shown = options.get(current).copied().unwrap_or("");
-    let mut col = col().key(key).gap(space::S1);
-    col = col.child(
+    let mut stack = col().key(key).gap(space::S1);
+    stack = stack.child(
         el()
             .key(format!("{key}-trigger"))
             .role("button")
@@ -1051,6 +1080,7 @@ fn picker(
         let mut list = col().key(format!("{key}-options")).gap(1.0);
         for (i, opt) in options.iter().enumerate() {
             let o = (*opt).to_string();
+            let choose = choose.clone();
             list = list.child(
                 el()
                     .key(format!("{key}-opt-{i}"))
@@ -1069,9 +1099,9 @@ fn picker(
                     .child(text(o).font(type_::LABEL).color(t.text)),
             );
         }
-        col = col.child(list);
+        stack = stack.child(list);
     }
-    col
+    stack
 }
 
 fn accent() -> rune::Color {
@@ -1083,7 +1113,7 @@ fn button_tx(
     label: &str,
     t: tok::Theme,
     primary: bool,
-    action: fn(&mut AppState, &mut Tx),
+    action: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     el()
         .key(key)
@@ -1280,7 +1310,7 @@ fn history_view(s: &AppState, t: tok::Theme) -> El {
     let mut root = col().key("view-history").w_full().grow(1.0).min_h(0.0).gap(space::S3)
         .child(section_title("History", t));
     let mut table = col().key("history-list").gap(1.0);
-    for (i, h) in s.history.iter().enumerate() {
+    for (i, h) in s.history_rows.iter().enumerate() {
         let title = h.get("title").and_then(Value::as_str).unwrap_or("Untitled").to_string();
         let platform = h.get("platform").and_then(Value::as_str).unwrap_or("").to_string();
         let status = h.get("status").and_then(Value::as_str).unwrap_or("").to_string();
@@ -1436,11 +1466,11 @@ fn settings_view(s: &AppState, t: tok::Theme) -> El {
                 s.settings.quality = QUALITIES[i].to_string(); s.persist_settings();
             }));
             let modes = ["queue", "parallel"];
-            root = root.child(picker("mode", "Download mode", &modes, if s.settings.download_mode == "parallel" { 1 } else { 0 }, s.open_select.as_deref() == Some("mode"), t, |s, i| {
+            root = root.child(picker("mode", "Download mode", &modes, if s.settings.download_mode == "parallel" { 1 } else { 0 }, s.open_select.as_deref() == Some("mode"), t, move |s, i| {
                 s.settings.download_mode = modes[i].to_string(); s.persist_settings();
             }));
             let mut conc = row().key("concurrency").gap(space::S3).center_y()
-                .child(text("Concurrent downloads".into()).font(type_::LABEL).color(t.text));
+                .child(text("Concurrent downloads".to_string()).font(type_::LABEL).color(t.text));
             for n in 1..=8u32 {
                 let active = s.settings.max_concurrent_downloads == n;
                 conc = conc.child(
@@ -1452,7 +1482,7 @@ fn settings_view(s: &AppState, t: tok::Theme) -> El {
             }
             root = root.child(conc);
             let themes = ["system", "light", "dark"];
-            root = root.child(picker("theme", "Theme", &themes, theme_index(&s.settings.theme_mode), s.open_select.as_deref() == Some("theme"), t, |s, i| {
+            root = root.child(picker("theme", "Theme", &themes, theme_index(&s.settings.theme_mode), s.open_select.as_deref() == Some("theme"), t, move |s, i| {
                 s.settings.theme_mode = themes[i].to_string(); s.persist_settings();
             }));
             root = root.child(button_tx("browse", "Destination…", t, false, browse_destination));
@@ -1471,7 +1501,7 @@ fn settings_view(s: &AppState, t: tok::Theme) -> El {
                     .h(30.0).px(space::S3).center_y().radius(radius::MD)
                     .fill(if s.settings.auto_update { accent() } else { t.control_off })
                     .on_press(|s: &mut AppState| { s.settings.auto_update = !s.settings.auto_update; s.persist_settings(); })
-                    .child(text(if s.settings.auto_update { "Auto-update: on" } else { "Auto-update: off" }.into()).font(type_::LABEL).color(rune::Color::WHITE)),
+                    .child(text(if s.settings.auto_update { "Auto-update: on" } else { "Auto-update: off" }.to_string()).font(type_::LABEL).color(rune::Color::WHITE)),
             );
             root = root.child(button_tx("check-update", "Check for updates", t, false, check_update));
         }
@@ -1505,8 +1535,8 @@ fn settings_view(s: &AppState, t: tok::Theme) -> El {
             root = root.child(button_tx("import-dump", "Import backup…", t, false, import_dump));
         }
         _ => {
-            root = root.child(text("Video Plucker 6.0.0".into()).font(type_::TITLE).color(t.text));
-            root = root.child(text("A native desktop app for turning video links into files.".into()).font(type_::BODY).color(t.text_secondary));
+            root = root.child(text("Video Plucker 6.0.2".to_string()).font(type_::TITLE).color(t.text));
+            root = root.child(text("A native desktop app for turning video links into files.".to_string()).font(type_::BODY).color(t.text_secondary));
             root = root.child(button("terms", "Terms of Use", t, false, |s: &mut AppState| s.terms_open = true));
         }
     }
@@ -1619,8 +1649,8 @@ fn terms_dialog(t: tok::Theme) -> El {
                 s.persist_settings();
             }).w(440.0).padding(space::S6).gap(space::S3).fill(t.card).radius(radius::LG)
                 .shadow(8.0, 28.0, t.shadow)
-                .child(text("Terms of Use".into()).font(type_::TITLE).color(t.text))
-                .child(text("Video Plucker downloads videos you choose, to your own device. You are responsible for the content you download and for complying with the terms of the sites you use. Your cookies stay on this device.".into())
+                .child(text("Terms of Use".to_string()).font(type_::TITLE).color(t.text))
+                .child(text("Video Plucker downloads videos you choose, to your own device. You are responsible for the content you download and for complying with the terms of the sites you use. Your cookies stay on this device.".to_string())
                     .font(type_::BODY).color(t.text_secondary).wrap().w_full())
                 .child(button("terms-accept", "Accept", t, true, |s: &mut AppState| {
                     s.settings.terms_accepted = true;
@@ -1632,11 +1662,11 @@ fn terms_dialog(t: tok::Theme) -> El {
 
 fn update_banner(s: &AppState, t: tok::Theme) -> El {
     let version = s.update.as_ref().map(|u| u.version.clone()).unwrap_or_default();
-    el().key("update-banner").absolute(0.0, 44.0).w_full().px(space::S4).py(space::S2)
+    el().key("update-banner").absolute(0.0, 44.0).w_full().px(space::S3).py(space::S2)
         .fill(t.indicator)
         .child(
             row().key("update-row").w_full().gap(space::S3).center_y()
-                .child(text(format!("Version {version} is available").into()).font(type_::LABEL).color(t.text).grow(1.0))
+                .child(text(format!("Version {version} is available").to_string()).font(type_::LABEL).color(t.text).grow(1.0))
                 .child(button_tx("update-install", "Install", t, true, install_update))
                 .child(button("update-later", "Later", t, false, |s: &mut AppState| s.update = None)),
         )
@@ -1732,17 +1762,29 @@ pub fn shutdown() {
     }
 }
 
+fn seen_terms(s: &mut AppState) {
+    s.settings.terms_accepted = true;
+    s.terms_open = false;
+}
+
 pub fn spec() -> AppSpec<AppState> {
     let mut spec = AppSpec::<AppState> {
         scenes: &[
-            ("pluck", |_| {}),
-            ("queue", |s| s.screen = Screen::Queue),
-            ("history", |s| s.screen = Screen::History),
-            ("saved", |s| s.screen = Screen::Saved),
-            ("search", |s| s.screen = Screen::Search),
-            ("settings", |s| s.screen = Screen::Settings),
+            ("pluck", |s| seen_terms(s)),
+            ("queue", |s| { seen_terms(s); s.screen = Screen::Queue; }),
+            ("history", |s| { seen_terms(s); s.screen = Screen::History; refresh_history(s); }),
+            ("saved", |s| { seen_terms(s); s.screen = Screen::Saved; }),
+            // Regression guard for the saved-site failure message: it used to be dropped
+            // and a failed X refresh looked like an empty screen.
+            ("saved-failure", |s| {
+                seen_terms(s);
+                s.screen = Screen::Saved;
+                s.toast("Twitter: Could not load saved videos".to_string());
+            }),
+            ("search", |s| { seen_terms(s); s.screen = Screen::Search; }),
+            ("settings", |s| { seen_terms(s); s.screen = Screen::Settings; }),
             ("terms", |s| s.terms_open = true),
-            ("night-owl", |s| s.settings.theme_mode = "dark".into()),
+            ("night-owl", |s| { seen_terms(s); s.settings.theme_mode = "dark".into(); }),
         ],
         ..AppSpec::new("Video Plucker", (920.0, 680.0), || unreachable!(), view)
     };
@@ -1750,12 +1792,14 @@ pub fn spec() -> AppSpec<AppState> {
     spec.setup = Some(|_, waker| compat::set_waker(waker));
     spec.poll = Some(|s: &mut AppState, _, _tx: &mut Tx| {
         let mut changed = false;
-        if let Some(rx) = s.rx.as_mut() {
+        let mut rx = s.rx.take();
+        if let Some(rx) = rx.as_mut() {
             while let Ok(event) = rx.try_recv() {
                 apply_event(s, event);
                 changed = true;
             }
         }
+        s.rx = rx;
         changed
     });
     spec
