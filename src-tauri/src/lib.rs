@@ -60,7 +60,7 @@ pub fn run() {
     // A second launch hands its arguments to this process over a named pipe
     // and returns false; without this guard two apps would fight over the
     // ledger and the download queue.
-    if !rune::single_instance("tech.xyruscode.videoplucker") {
+    if !rune::single_instance("tech.xyruscode.ytplucker.rune") {
         return;
     }
 
@@ -73,24 +73,9 @@ pub fn run() {
             compat::set_window_visible(false);
             let _ = settings::save(&s.settings);
         })
-        .on_open_url(|s: &mut AppState, url: &str, _| {
-            ui::handle_deep_link(s, url);
-        })
         .init(move || AppState::new(rx));
 
-    let handle = app.handle();
     ui::attach_tray(&app);
-
-    // Cold start from a yt-plucker:// link: the scheme reaches argv (on
-    // Windows and Linux) rather than on_open_url.
-    for arg in std::env::args() {
-        if arg.starts_with("yt-plucker://") {
-            let link = arg.clone();
-            handle.update(move |s: &mut AppState, _| {
-                ui::handle_deep_link(s, &link);
-            });
-        }
-    }
 
     app.run();
 }

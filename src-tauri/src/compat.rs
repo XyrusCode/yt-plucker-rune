@@ -83,7 +83,7 @@ pub fn wake() {
 /// Reproduce Tauri v2's app_data_dir for the configured identifier, so an
 /// upgrade from 5.x finds existing cookies, ledger, history and archives.
 pub fn default_data_dir() -> PathBuf {
-    let id = "tech.xyruscode.videoplucker";
+    let id = "tech.xyruscode.ytplucker.rune";
     #[cfg(windows)]
     {
         let root = std::env::var_os("APPDATA")

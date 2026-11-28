@@ -101,7 +101,7 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
 }
 
 pub async fn check(force: bool) -> Result<Option<UpdateInfo>, String> {
-    let url = "https://github.com/XyrusCode/video-plucker/releases/latest/download/latest.json";
+    let url = "https://github.com/XyrusCode/yt-plucker-rune/releases/latest/download/latest.json";
     let latest: LatestJson = crate::extractors::client()
         .get(url)
         .send()

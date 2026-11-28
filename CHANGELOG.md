@@ -4,6 +4,20 @@ All notable changes to Video Plucker (Desktop) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-alpha.1] - <PII type="DATE" id="109"/>
+
+This repository is the unstable Rune experiment, split out of the stable desktop app.
+Versioning restarts at `1.x`; the stable Tauri app continues as `5.x` in
+`XyrusCode/video-plucker`.
+
+### Changed
+- Renamed to `yt-plucker-rune` with bundle ID `tech.xyruscode.ytplucker.rune`, its own
+  launcher/icon names, R2 prefix `desktop-rune/`, and prerelease-only releases.
+- Marked **unstable**: the UI shell renders, but downloads, saved-list fetching and all
+  pluck operations are non-functional.
+- Removed the entire browser-extension pairing system: the extension repository, the
+  integration spec, `yt-plucker://` scheme registration and all deep-link handling.
+
 ## [6.1.0] - <PII type="DATE" id="107"/>
 
 ### Added

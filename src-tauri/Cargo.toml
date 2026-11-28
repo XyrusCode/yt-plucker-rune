@@ -1,16 +1,16 @@
 [package]
-name = "video-plucker"
-version = "6.1.0"
-description = "Video Plucker — download videos from YouTube, X, TikTok, and streaming sites"
+name = "yt-plucker-rune"
+version = "1.0.0-alpha.1"
+description = "Video Plucker Rune (unstable) — native GPU UI; downloads are not available"
 authors = ["Prince Shammah"]
 edition = "2021"
 
 [[bin]]
-name = "yt-plucker"
+name = "yt-plucker-rune"
 path = "src/main.rs"
 
 [lib]
-name = "yt_plucker_lib"
+name = "yt_plucker_rune_lib"
 crate-type = ["rlib"]
 
 [dependencies]

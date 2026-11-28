@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Video Plucker Rune (Unstable)
+Comment=Unstable native Rune build — downloads are unavailable
+Exec=yt-plucker-rune
+Icon=yt-plucker-rune
+StartupWMClass=yt-plucker-rune
+Terminal=false
+Categories=AudioVideo;Video;

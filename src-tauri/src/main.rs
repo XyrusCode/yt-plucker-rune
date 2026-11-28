@@ -4,7 +4,7 @@ fn main() {
     normalize_locale_for_xkb();
     // Keep the guard alive for the whole process: dropping it flushes queued events.
     let _sentry = init_sentry();
-    yt_plucker_lib::run();
+    yt_plucker_rune_lib::run();
 }
 
 /// winit asks xkbcommon for a Compose table using LC_ALL / LC_CTYPE / LANG. Ubuntu often

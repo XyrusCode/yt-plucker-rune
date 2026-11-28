@@ -688,56 +688,6 @@ pub fn load_saved(s: &mut AppState) {
     });
 }
 
-pub fn handle_deep_link(s: &mut AppState, url: &str) {
-    let parsed = match url::Url::parse(url) {
-        Ok(u) => u,
-        Err(_) => return,
-    };
-    let action = {
-        let path = parsed.path().trim_start_matches('/');
-        if path.is_empty() {
-            parsed.host_str().unwrap_or("").to_string()
-        } else {
-            path.to_string()
-        }
-    };
-    let mut link = String::new();
-    let mut quality: Option<String> = None;
-    for (k, v) in parsed.query_pairs() {
-        match k.as_ref() {
-            "url" => link = v.into_owned(),
-            "quality" => quality = Some(v.into_owned()),
-            _ => {}
-        }
-    }
-    if link.is_empty() {
-        return;
-    }
-    compat::set_window_visible(true);
-    s.screen = Screen::Pluck;
-    s.urls = TextEdit::new(link.clone());
-    s.tiles = vec![Tile {
-        url: link,
-        title: String::new(),
-        status: "Analyzing…".into(),
-        meta: None,
-        selected: true,
-        dup: None,
-    }];
-    if let Some(q) = quality {
-        if let Some(i) = QUALITIES.iter().position(|x| *x == q.as_str()) {
-            s.settings.quality = q;
-            s.persist_settings();
-            let _ = i;
-        }
-    }
-    if action == "pluck" {
-        analyze(s);
-    } else {
-        analyze(s);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Event bridge
 
@@ -876,12 +826,6 @@ pub fn apply_event(s: &mut AppState, event: UiEvent) {
         "ui://toast" => {
             if let Some(msg) = p.as_str() {
                 s.toast(msg.to_string());
-            }
-        }
-        "deep-link-received" => {
-            if let Some(url) = p.get("url").and_then(Value::as_str) {
-                let link = url.to_string();
-                handle_deep_link(s, &link);
             }
         }
         _ => {}
@@ -1730,7 +1674,7 @@ pub fn tray_menu() -> Vec<TrayItem> {
 pub fn attach_tray(app: &App<AppState>) {
     let handle = app.handle();
     let _ = Tray::new(
-        TraySpec::new("tech.xyruscode.videoplucker", "Video Plucker", tray_icon())
+        TraySpec::new("tech.xyruscode.ytplucker.rune", "Video Plucker Rune (Unstable)", tray_icon())
             .tooltip("Video Plucker")
             .menu(tray_menu()),
         move |event| match event {
