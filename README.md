@@ -19,6 +19,5 @@ the stable app (`1.x` here, `5.x` there) and every release is marked as a prerel
 
 ## Releases
 
-Prerelease artifacts are mirrored to
-`https://releases.xyruscode.com/desktop-rune/v<VERSION>/`. They are published only for
+Prerelease artifacts are published only on the GitHub release page (no R2 mirror).
 archival and testing of the UI shell — not for end users.
