@@ -95,7 +95,7 @@ impl Site {
                 "/api/favorite/item_list",
             ],
             Site::Twitter => &["/i/api/graphql/"],
-            Site::Vk => &["/fave"],
+            Site::Vk => &["/method/fave.get", "/al_video.php"],
         }
     }
 
@@ -106,7 +106,7 @@ impl Site {
             Site::YouTube => "www.youtube.com",
             Site::TikTok => "www.tiktok.com",
             Site::Twitter => "x.com",
-            Site::Vk => "m.vk.com",
+            Site::Vk => "api.vk.com",
         }
     }
 
@@ -218,10 +218,6 @@ struct StoredCookie {
 const DESKTOP_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) \
      Chrome/120.0.0.0 Safari/537.36";
-const MOBILE_USER_AGENT: &str =
-    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) \
-     Chrome/120.0.0.0 Mobile Safari/537.36";
-
 const YOUTUBE_ORIGIN: &str = "https://www.youtube.com";
 /// INNERTUBE tolerates an older WEB client version for browse calls.
 const INNERTUBE_CLIENT_VERSION: &str = "2.20240101.01.00";
@@ -741,40 +737,92 @@ async fn tiktok_item_list(
 // VK
 // -----------------------------------------------------------------------------------
 
-/// VK's mobile favourites page has no JSON endpoint, so the video cards are
-/// lifted out of the HTML.
+/// VK's Saved list is Watch Later, read through the user-token method
+/// `fave.get` on api.vk.com. The mobile page cannot be scraped: it answers
+/// with a login form even when the cookies are valid, so the API is the read.
+const VK_WEB_TOKEN: &str = "https://vkvideo.ru/al_video.php?act=web_token";
+const VK_FAVE_GET: &str = "https://api.vk.com/method/fave.get";
+const VK_API_VERSION: &str = "5.199";
+const VK_PAGE_SIZE: u32 = 100;
+const VK_MAX_ITEMS: usize = 1000;
+
 async fn fetch_vk(cookies: &Cookies) -> Result<(Vec<SavedItem>, bool), String> {
-    if cookies
-        .get("remixsid")
-        .map(|v| v.trim().is_empty())
-        .unwrap_or(true)
-    {
+    // VK and VK Video share one login: either session cookie proves it.
+    let signed_in = ["remixsid", "remixdsid"]
+        .iter()
+        .any(|name| cookies.get(*name).map(|v| !v.trim().is_empty()).unwrap_or(false));
+    if !signed_in {
         return Err(not_signed_in(Site::Vk));
     }
+    let token = vk_web_token(cookies).await?;
+    let mut items: Vec<SavedItem> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut offset: u32 = 0;
+    let mut total: u32 = 0;
+    loop {
+        let page = vk_fave_page(&token, offset).await?;
+        total = page.total;
+        let count = page.items.len() as u32;
+        push_vk_items(&mut seen, &mut items, page.items);
+        offset = offset.saturating_add(VK_PAGE_SIZE);
+        if count == 0 || offset >= total || items.len() >= VK_MAX_ITEMS {
+            break;
+        }
+    }
+    let truncated = (total as usize) > items.len() || items.len() >= VK_MAX_ITEMS;
+    Ok((items, truncated))
+}
+
+/// Exchange the session cookies for a web access token. The token is never
+/// logged or returned in an error message.
+async fn vk_web_token(cookies: &Cookies) -> Result<String, String> {
     let response = client()
-        .get("https://m.vk.com/fave?section=video")
+        .post(VK_WEB_TOKEN)
         .headers(headers(&[
-            ("user-agent", MOBILE_USER_AGENT),
+            ("user-agent", DESKTOP_USER_AGENT),
             ("cookie", cookie_header(cookies).as_str()),
+            ("referer", "https://vkvideo.ru/"),
         ]))
+        .form(&[("version", "1"), ("app_id", "52461373")])
         .send()
         .await
         .map_err(|e| e.to_string())?;
     let status = response.status();
     if status.is_redirection() {
-        // VK bounces rather than answers when it thinks the client is a bot.
         return Err(VK_RATE_LIMITED.to_string());
     }
     if !status.is_success() {
         return Err(format!("HTTP {} from VK", status.as_u16()));
     }
-    let html = response.text().await.map_err(|e| e.to_string())?;
-    // The challenge page is a 200, so it parses to zero items and the view
-    // would claim nothing is saved.
-    if is_vk_challenge(&html) {
-        return Err(VK_CHALLENGE.to_string());
+    let body = response.text().await.map_err(|e| e.to_string())?;
+    parse_vk_access_token(&body).ok_or_else(|| VK_CHALLENGE.to_string())
+}
+
+async fn vk_fave_page(token: &str, offset: u32) -> Result<VkPage, String> {
+    let count = VK_PAGE_SIZE.to_string();
+    let offset = offset.to_string();
+    let response = client()
+        .get(VK_FAVE_GET)
+        .headers(headers(&[("user-agent", DESKTOP_USER_AGENT)]))
+        .query(&[
+            ("access_token", token),
+            ("v", VK_API_VERSION),
+            ("item_type", "video"),
+            ("count", count.as_str()),
+            ("offset", offset.as_str()),
+        ])
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = response.status();
+    if status.is_redirection() {
+        return Err(VK_RATE_LIMITED.to_string());
     }
-    Ok((parse_vk_fave_html(&html), false))
+    if !status.is_success() {
+        return Err(format!("HTTP {} from VK", status.as_u16()));
+    }
+    let body = response.text().await.map_err(|e| e.to_string())?;
+    parse_vk_fave_page(&body)
 }
 
 /// Markers of VK's bot check, which it serves with a plain 200.
@@ -988,79 +1036,113 @@ fn parse_tiktok_item_list(body: &str) -> Vec<SavedItem> {
     items
 }
 
-/// VK's mobile favourites page has no JSON endpoint, so the video cards are
-/// lifted out of the HTML.
-fn parse_vk_fave_html(html: &str) -> Vec<SavedItem> {
-    let document = Html::parse_document(html);
-    let link_selector = Selector::parse("a[href]").expect("a[href] is a valid selector");
-    let image_selector = Selector::parse("img").expect("img is a valid selector");
-
-    let mut items = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    for link in document.select(&link_selector) {
-        let href = link.value().attr("href").unwrap_or("");
-        let Some(id) = vk_object_id(href) else {
-            continue;
-        };
-        if !seen.insert(id.clone()) {
-            continue;
-        }
-        // VK puts the title on the anchor, not on the image.
-        let title = link
-            .value()
-            .attr("title")
-            .filter(|t| !t.trim().is_empty())
-            .map(String::from)
-            .or_else(|| {
-                link.select(&image_selector)
-                    .next()
-                    .and_then(|img| img.value().attr("alt"))
-                    .filter(|a| !a.trim().is_empty())
-                    .map(String::from)
-            })
-            .unwrap_or_else(|| format!("VK video {id}"));
-        let thumbnail = link
-            .select(&image_selector)
-            .next()
-            .and_then(|img| img.value().attr("src"))
-            .filter(|src| src.starts_with("http"))
-            .map(String::from);
-        items.push(SavedItem {
-            id: id.clone(),
-            site: Site::Vk.key().to_string(),
-            // VK serves both videos and clips from the /video<id> form.
-            url: format!("https://vk.com/video{id}"),
-            title,
-            author: None,
-            thumbnail_url: thumbnail,
-            duration_seconds: None,
-        });
-    }
-    items
+/// One page of `fave.get`: the videos and the account's total saved count.
+#[derive(Debug)]
+struct VkPage {
+    items: Vec<SavedItem>,
+    total: u32,
 }
 
-/// The object id of a VK link: `-123_456`, where the owner id can be
-/// negative and the second half is the item.
-fn vk_object_id(href: &str) -> Option<String> {
-    let rest = href
-        .strip_prefix("/videos")
-        .or_else(|| href.strip_prefix("/video"))
-        .or_else(|| href.strip_prefix("/clip"))?;
-    let id = rest.split(['?', '#']).next().unwrap_or("");
-    let (owner, item) = id.split_once('_')?;
-    if owner.is_empty() || item.is_empty() {
-        return None;
+/// Find the first non-empty `access_token` anywhere in the response, so a
+/// wrapper object does not break the read.
+fn parse_vk_access_token(body: &str) -> Option<String> {
+    fn find(value: &Value) -> Option<String> {
+        match value {
+            Value::Object(map) => {
+                if let Some(token) = map.get("access_token").and_then(Value::as_str) {
+                    if !token.is_empty() {
+                        return Some(token.to_string());
+                    }
+                }
+                map.values().find_map(find)
+            }
+            Value::Array(list) => list.iter().find_map(find),
+            _ => None,
+        }
     }
-    let numeric = |part: &str| {
-        part.trim_start_matches('-')
-            .chars()
-            .all(|c| c.is_ascii_digit())
-            && part.trim_start_matches('-').len() > 0
-    };
-    if numeric(owner) && numeric(item) {
-        Some(id.to_string())
-    } else {
-        None
+    let root: Value = serde_json::from_str(body).ok()?;
+    find(&root)
+}
+
+fn parse_vk_fave_page(body: &str) -> Result<VkPage, String> {
+    let root: Value = serde_json::from_str(body).map_err(|_| VK_CHALLENGE.to_string())?;
+    if let Some(error) = root.get("error") {
+        let code = error.get("error_code").and_then(Value::as_i64).unwrap_or(0);
+        // The message is VK's, not ours: keep it out of the UI and map the code.
+        return Err(vk_api_error(code));
+    }
+    let response = root.get("response").ok_or_else(|| VK_CHALLENGE.to_string())?;
+    let total = response
+        .get("count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .min(u32::MAX as u64) as u32;
+    let items = response
+        .get("items")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(vk_saved_item).collect())
+        .unwrap_or_default();
+    Ok(VkPage { items, total })
+}
+
+fn vk_api_error(code: i64) -> String {
+    match code {
+        5 => not_signed_in(Site::Vk),
+        6 | 9 | 29 => VK_RATE_LIMITED.to_string(),
+        14 => VK_CHALLENGE.to_string(),
+        _ => format!("VK API error {code}"),
+    }
+}
+
+fn vk_saved_item(video: &Value) -> Option<SavedItem> {
+    let owner = video.get("owner_id").and_then(Value::as_i64)?;
+    let id = video.get("id").and_then(Value::as_i64)?;
+    let object = format!("{owner}_{id}");
+    let title = video
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or("VK video")
+        .to_string();
+    Some(SavedItem {
+        id: object.clone(),
+        site: Site::Vk.key().to_string(),
+        url: format!("https://vk.com/video{object}"),
+        title,
+        author: None,
+        thumbnail_url: vk_thumbnail(video),
+        duration_seconds: video.get("duration").and_then(Value::as_u64).filter(|d| *d > 0),
+    })
+}
+
+/// The image closest to 320 px wide, with the legacy single-size fields as
+/// fallbacks.
+fn vk_thumbnail(video: &Value) -> Option<String> {
+    let from_image = video
+        .get("image")
+        .and_then(Value::as_array)
+        .and_then(|images| {
+            images
+                .iter()
+                .filter_map(|image| {
+                    let url = image.get("url").and_then(Value::as_str).filter(|u| u.starts_with("http"))?;
+                    let width = image.get("width").and_then(Value::as_u64).unwrap_or(0);
+                    Some((width, url.to_string()))
+                })
+                .min_by_key(|(width, _)| width.abs_diff(320))
+                .map(|(_, url)| url)
+        });
+    from_image
+        .or_else(|| video.get("photo_320").and_then(Value::as_str).map(String::from))
+        .or_else(|| video.get("photo_640").and_then(Value::as_str).map(String::from))
+}
+
+/// Append a page's videos, keeping the first occurrence of each object id.
+fn push_vk_items(seen: &mut HashSet<String>, out: &mut Vec<SavedItem>, items: Vec<SavedItem>) {
+    for item in items {
+        if seen.insert(item.id.clone()) {
+            out.push(item);
+        }
     }
 }
 
@@ -1423,26 +1505,51 @@ mod tests {
     }
 
     #[test]
-    fn a_vk_link_yields_its_object_id() {
-        assert_eq!(vk_object_id("/video-123_456").as_deref(), Some("-123_456"));
-        assert_eq!(vk_object_id("/clip-1_2").as_deref(), Some("-1_2"));
-        assert_eq!(vk_object_id("/video-123_456?list=1").as_deref(), Some("-123_456"));
-        assert_eq!(vk_object_id("/friends"), None);
-        assert_eq!(vk_object_id("/video-abc_def"), None);
+    fn a_vk_web_token_is_found_in_either_shape() {
+        assert_eq!(parse_vk_access_token(r#"{"access_token":"abc"}"#).as_deref(), Some("abc"));
+        assert_eq!(parse_vk_access_token(r#"{"data":{"access_token":"def"}}"#).as_deref(), Some("def"));
+        assert_eq!(parse_vk_access_token("{}"), None);
     }
 
     #[test]
-    fn a_vk_fave_page_yields_its_videos() {
-        let html = r#"
-            <a href="/video-1_2" title="A cat"><img src="https://vk.com/cat.jpg" alt="cat"/></a>
-            <a href="/video-1_2" title="A cat again"><img src="https://vk.com/cat.jpg"/></a>
-            <a href="/video-3_4"><img src="https://vk.com/dog.jpg" alt="A dog"/></a>
-        "#;
-        let items = parse_vk_fave_html(html);
-        assert_eq!(items.len(), 2, "the same video is listed once");
-        assert_eq!(items[0].title, "A cat");
-        assert_eq!(items[0].url, "https://vk.com/video-1_2");
-        assert_eq!(items[1].title, "A dog", "the image's alt is the fallback");
+    fn a_vk_fave_page_yields_videos_and_its_total() {
+        let body = r#"{"response":{"count":3,"items":[
+            {"owner_id":-1,"id":2,"title":"A cat","duration":42,"image":[{"url":"https://vk/s.jpg","width":160},{"url":"https://vk/m.jpg","width":320}]},
+            {"owner_id":-3,"id":4,"title":"","photo_320":"https://vk/dog.jpg"}
+        ]}}"#;
+        let page = parse_vk_fave_page(body).unwrap();
+        assert_eq!(page.total, 3);
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].url, "https://vk.com/video-1_2");
+        assert_eq!(page.items[0].thumbnail_url.as_deref(), Some("https://vk/m.jpg"));
+        assert_eq!(page.items[1].title, "VK video");
+    }
+
+    #[test]
+    fn a_vk_api_error_maps_to_the_existing_messages() {
+        let error = |code: i64| {
+            parse_vk_fave_page(&format!(r#"{{"error":{{"error_code":{code},"error_msg":"x"}}}}"#)).unwrap_err()
+        };
+        assert_eq!(error(6), VK_RATE_LIMITED);
+        assert_eq!(error(14), VK_CHALLENGE);
+        assert_eq!(error(5), not_signed_in(Site::Vk));
+    }
+
+    #[test]
+    fn a_vk_page_dedupes_repeated_objects() {
+        let item = |id: &str| SavedItem {
+            id: id.to_string(),
+            site: "vk".into(),
+            url: format!("https://vk.com/video{id}"),
+            title: String::new(),
+            author: None,
+            thumbnail_url: None,
+            duration_seconds: None,
+        };
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        push_vk_items(&mut seen, &mut out, vec![item("1_2"), item("1_2"), item("3_4")]);
+        assert_eq!(out.len(), 2);
     }
 
     #[test]

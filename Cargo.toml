@@ -7,14 +7,14 @@ members = ["src-tauri"]
 default-members = ["src-tauri"]
 
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "67e1dc2b8674e97327dadec2b2f2caa9b9f7115d" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "67e1dc2b8674e97327dadec2b2f2caa9b9f7115d" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "67e1dc2b8674e97327dadec2b2f2caa9b9f7115d" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "67e1dc2b8674e97327dadec2b2f2caa9b9f7115d" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "67e1dc2b8674e97327dadec2b2f2caa9b9f7115d" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "67e1dc2b8674e97327dadec2b2f2caa9b9f7115d" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "67e1dc2b8674e97327dadec2b2f2caa9b9f7115d" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "67e1dc2b8674e97327dadec2b2f2caa9b9f7115d" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "554c6fd612efe7aaf74118b2cc256e5b63cd0b98" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "554c6fd612efe7aaf74118b2cc256e5b63cd0b98" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "554c6fd612efe7aaf74118b2cc256e5b63cd0b98" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "554c6fd612efe7aaf74118b2cc256e5b63cd0b98" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "554c6fd612efe7aaf74118b2cc256e5b63cd0b98" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "554c6fd612efe7aaf74118b2cc256e5b63cd0b98" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "554c6fd612efe7aaf74118b2cc256e5b63cd0b98" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "554c6fd612efe7aaf74118b2cc256e5b63cd0b98" }
 
 # Build profiles (following anomalyco/opencode-rune's fast-build guidance): keep day-to-day
 # builds cheap without changing what ships. External crates compile once at opt-level 1

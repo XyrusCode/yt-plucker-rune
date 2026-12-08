@@ -1,12 +1,12 @@
 //! The Rune UI: one state struct, event bridge, actions and six views.
 
-use rune::tok::{self, radius, space, type_};
 use rune::{App, AppSpec, Cx, El, FileDialogOptions, Key, KeyEvent, TextEdit, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx, col, el, row, text, text_input};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::compat::{self, Emitter, Manager, UiEvent};
+use crate::design;
 use crate::{commands, dump, history, ledger, search_commands, settings, updater, PluckState};
 
 // ---------------------------------------------------------------------------
@@ -27,7 +27,7 @@ impl Screen {
         match self {
             Screen::Pluck => "Pluck",
             Screen::Queue => "Queue",
-            Screen::History => "History",
+            Screen::History => "Files",
             Screen::Saved => "Saved",
             Screen::Search => "Search",
             Screen::Settings => "Settings",
@@ -845,148 +845,282 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         "light" => false,
         _ => cx.system_dark(),
     };
-    let t = tok::theme(dark);
-    let mut root = col().key("window").w_full().h_full().fill(t.bg);
+    let p = design::palette(dark);
+    let mut root = col().key("window").w_full().h_full().fill(p.bg);
 
-    // 40 pt custom title bar
+    // Custom title bar: the brand lockup and version chip.
     root = root.child(
         row()
             .key("titlebar")
-            .h(40.0)
+            .h(design::space::TITLEBAR)
             .w_full()
-            .px(space::S3)
+            .px(design::space::MD)
             .center_y()
-            .justify_between()
-            .fill(t.card)
-            .child(
-                text("Video Plucker")
-                    .key("app-title")
-                    .font(type_::TITLE)
-                    .color(t.text),
-            )
+            .fill(p.surface_dim)
+            .border_sides([0.0, 0.0, 1.0, 0.0], p.border)
+            .child(design::brand(&p, env!("CARGO_PKG_VERSION"))),
     );
 
     let mut body = row().key("body").grow(1.0).min_h(0.0);
-    // Rail
+
+    // Left navigation rail, with the session widget pinned to the bottom.
     let mut rail = col()
         .key("rail")
-        .w(180.0)
+        .w(design::space::RAIL)
         .h_full()
-        .py(space::S3)
-        .px(space::S2)
-        .gap(space::S1)
-        .fill(t.card);
+        .py(design::space::MD)
+        .px(design::space::SM)
+        .gap(design::space::XS)
+        .fill(p.surface_dim)
+        .border_sides([0.0, 1.0, 0.0, 0.0], p.border);
     for screen in SCREENS {
-        let active = s.screen == screen;
-        rail = rail.child(
-            el()
-                .key(format!("nav-{:?}", screen))
-                .role("button")
-                .label(screen.label())
-                .h(36.0)
-                .px(space::S3)
-                .center_y()
-                .radius(radius::MD)
-                .fill(if active { t.indicator } else { t.card })
-                .hover(t.hover)
-                .on_press(move |s: &mut AppState| {
-                    s.screen = screen;
-                    s.open_select = None;
-                })
-                .child(text(screen.label()).font(type_::LABEL).color(if active { t.text } else { t.text_secondary })),
-        );
+        let badge = match screen {
+            Screen::Queue => s.queue.len(),
+            _ => 0,
+        };
+        rail = rail.child(nav_item(&p, screen, s.screen == screen, badge));
     }
+    rail = rail.child(el().grow(1.0));
+    rail = rail.child(rail_widget(s, &p));
     body = body.child(rail);
 
+    // Main column: page header, screen content.
+    let mut main = col().grow(1.0).min_w(0.0).fill(p.bg);
+    main = main.child(page_header(s, &p));
     let content = match s.screen {
-        Screen::Pluck => pluck_view(s, t, dark),
-        Screen::Queue => queue_view(s, t),
-        Screen::History => history_view(s, t),
-        Screen::Saved => saved_view(s, t),
-        Screen::Search => search_view(s, t),
-        Screen::Settings => settings_view(s, t),
+        Screen::Pluck => pluck_view(s, p),
+        Screen::Queue => queue_view(s, p),
+        Screen::History => history_view(s, p),
+        Screen::Saved => saved_view(s, p),
+        Screen::Search => search_view(s, p),
+        Screen::Settings => settings_view(s, p),
     };
-    body = body.child(
+    main = main.child(
         col()
             .key("content")
             .grow(1.0)
             .min_h(0.0)
-            .px(space::S6)
-            .py(space::S3)
-            .gap(space::S3)
+            .px(design::space::LG)
+            .py(design::space::MD)
+            .gap(design::space::MD)
+            .scroll(rune::ScrollSpec { stick_bottom: false })
             .child(content),
     );
+    body = body.child(main);
     root = root.child(body);
 
-    // Status bar
+    // Status bar.
     let active = s.jobs.iter().filter(|j| !j.done).count();
     root = root.child(
         row()
             .key("statusbar")
-            .h(28.0)
+            .h(design::space::STATUS)
             .w_full()
-            .px(space::S3)
+            .px(design::space::MD)
             .center_y()
             .justify_between()
-            .fill(t.card)
+            .fill(p.surface_dim)
+            .border_sides([1.0, 0.0, 0.0, 0.0], p.border)
             .child(
                 row()
                     .key("engine")
-                    .gap(space::S2)
+                    .gap(design::space::SM)
                     .center_y()
-                    .child(el().key("engine-dot").size(7.0, 7.0).radius(4.0).fill(accent()))
-                    .child(text(if s.busy.is_empty() { s.engine.clone() } else { s.busy.clone() }).font(type_::LABEL).color(t.text_secondary)),
+                    .child(design::dot(p.secondary, 7.0))
+                    .child(text(if s.busy.is_empty() { s.engine.clone() } else { s.busy.clone() }).font(design::type_::META).color(p.text_secondary))
+                    .child(text(format!("{active} active")).font(design::type_::META).color(p.text_secondary))
+                    .child(text("·".to_string()).font(design::type_::META).color(p.text_muted))
+                    .child(text(s.settings.dest_dir.clone()).font(design::type_::META).color(p.text_muted).shrink()),
             )
-            .child(text(format!("{active} active · {}", s.settings.dest_dir)).font(type_::LABEL).color(t.text_secondary))
-            .child(text(env!("CARGO_PKG_VERSION")).font(type_::LABEL).color(t.text_secondary)),
+            .child(text("yt-dlp · ffmpeg".to_string()).font(design::type_::META).color(p.text_muted)),
     );
 
     if let Some(msg) = &s.toast {
         root = root.child(
             el()
                 .key("toast")
-                .absolute(0.0, 44.0)
-                .px(space::S3)
-                .py(space::S2)
-                .radius(radius::MD)
-                .fill(t.card)
-                .shadow(0.0, 8.0, t.shadow)
-                .child(text(msg.clone()).font(type_::LABEL).color(t.text)),
+                .absolute(design::space::MD, 48.0)
+                .max_w(460.0)
+                .px(design::space::MD)
+                .py(design::space::SM)
+                .radius(design::radius::XL)
+                .fill(p.surface_high)
+                .border(1.0, p.outline)
+                .shadow(0.0, 12.0, p.shadow)
+                .child(text(msg.clone()).font(design::type_::BODY).color(p.text)),
         );
     }
     if s.terms_open {
-        root = root.child(terms_dialog(t));
+        root = root.child(terms_dialog(p));
     }
     if s.update.is_some() {
-        root = root.child(update_banner(s, t));
+        root = root.child(update_banner(s, p));
     }
     root
 }
 
-fn section_title(title: &str, t: tok::Theme) -> El {
-    text(title.to_string()).key("section-title").font(type_::TITLE).color(t.text)
+fn page_header(s: &AppState, p: &design::Palette) -> El {
+    let (title, pill) = match s.screen {
+        Screen::Pluck => ("Pluck", Some(("Transfer hub".to_string(), design::Tone::Secondary))),
+        Screen::Queue => ("Queue", Some((format!("{} waiting", s.queue.len()), design::Tone::Tertiary))),
+        Screen::History => ("Files", Some((format!("{} downloads", s.history_rows.len()), design::Tone::Secondary))),
+        Screen::Saved => ("Saved", Some((format!("{} bookmarks", s.saved.len()), design::Tone::Tertiary))),
+        Screen::Search => ("Discover", Some(("Search & quick sites".to_string(), design::Tone::Primary))),
+        Screen::Settings => ("Settings", None),
+    };
+    let mut header = row()
+        .key("page-header")
+        .h(design::space::HEADER)
+        .w_full()
+        .px(design::space::LG)
+        .center_y()
+        .gap(design::space::MD)
+        .fill(p.surface_dim)
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.border)
+        .child(text(title.to_string()).font(design::type_::PAGE).color(p.text));
+    if let Some((label, tone)) = pill {
+        header = header.child(design::pill(p, &label, tone));
+    }
+    header
 }
 
-fn button(key: &'static str, label: &str, t: tok::Theme, primary: bool, action: impl Fn(&mut AppState) + 'static) -> El {
+fn nav_item(p: &design::Palette, screen: Screen, active: bool, badge: usize) -> El {
+    let mut item = el()
+        .key(format!("nav-{:?}", screen))
+        .role("button")
+        .label(screen.label())
+        .focusable(true)
+        .h(40.0)
+        .px(design::space::SM)
+        .center_y()
+        .gap(design::space::SM)
+        .radius(design::radius::XL)
+        .fill(if active { p.primary_container } else { p.surface_dim })
+        .border(1.0, if active { p.primary.alpha(0.4) } else { p.surface_dim })
+        .hover(p.hover)
+        .on_press(move |s: &mut AppState| {
+            s.screen = screen;
+            s.open_select = None;
+        })
+        .child(
+            text(screen.label().to_string())
+                .font(design::type_::LABEL)
+                .color(if active { p.on_primary_container } else { p.text_secondary })
+                .grow(1.0),
+        );
+    if badge > 0 {
+        item = item.child(design::pill(p, &badge.to_string(), design::Tone::Tertiary));
+    }
+    item
+}
+
+/// Bottom of the rail: honest session data instead of Stitch's storage meter,
+/// which has no cross-platform free-space source in std.
+fn rail_widget(s: &AppState, p: &design::Palette) -> El {
+    let active = s.jobs.iter().filter(|j| !j.done).count();
+    design::card(p)
+        .key("rail-session")
+        .w_full()
+        .padding(design::space::SM)
+        .gap(design::space::SM)
+        .child(design::section_label(p, "Session"))
+        .child(
+            row().justify_between().center_y()
+                .child(text("Active".to_string()).font(design::type_::META).color(p.text_secondary))
+                .child(text(active.to_string()).font(design::type_::NUMERIC).color(p.text)),
+        )
+        .child(
+            row().justify_between().center_y()
+                .child(text("Queue".to_string()).font(design::type_::META).color(p.text_secondary))
+                .child(text(s.queue.len().to_string()).font(design::type_::NUMERIC).color(p.text)),
+        )
+        .child(design::progress(p, if active > 0 { 0.5 } else { 0.0 }, 6.0))
+        .child(
+            text(s.settings.dest_dir.clone())
+                .font(design::type_::META)
+                .color(p.text_muted)
+                .max_w(200.0),
+        )
+}
+
+fn section_title(title: &str, p: &design::Palette) -> El {
+    text(title.to_string())
+        .key("section-title")
+        .font(design::type_::PAGE)
+        .color(p.text)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Btn {
+    Primary,
+    Secondary,
+    Ghost,
+    Danger,
+}
+
+fn button(
+    key: &'static str,
+    label: &str,
+    p: &design::Palette,
+    kind: Btn,
+    action: impl Fn(&mut AppState) + 'static,
+) -> El {
+    let (fill, ink, border) = match kind {
+        Btn::Primary => (p.primary, p.on_primary, p.primary),
+        Btn::Secondary => (p.surface_container, p.text, p.outline),
+        Btn::Ghost => (rune::Color::TRANSPARENT, p.text_secondary, rune::Color::TRANSPARENT),
+        Btn::Danger => (p.error_container, p.error, p.error.alpha(0.4)),
+    };
+    let hover = match kind {
+        Btn::Primary => p.primary_hover,
+        Btn::Danger => p.error.alpha(0.12),
+        _ => p.hover,
+    };
     el()
         .key(key)
         .role("button")
         .label(label.to_string())
         .focusable(true)
-        .h(32.0)
-        .px(space::S3)
+        .h(40.0)
+        .px(design::space::MD)
         .center()
-        .radius(radius::MD)
-        .fill(if primary { accent() } else { t.control_off })
-        .hover(if primary { accent().alpha(0.88) } else { t.hover })
-        .press(t.press)
+        .radius(design::radius::LG)
+        .fill(fill)
+        .border(1.0, border)
+        .hover(hover)
+        .press(p.press)
         .on_press(action)
-        .child(
-            text(label.to_string())
-                .font(type_::LABEL)
-                .color(if primary { rune::Color::WHITE } else { t.text })
-                .a11y_hidden(),
-        )
+        .child(text(label.to_string()).font(design::type_::BUTTON).color(ink).a11y_hidden())
+}
+
+fn button_tx(
+    key: &'static str,
+    label: &str,
+    p: &design::Palette,
+    kind: Btn,
+    action: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let (fill, ink, border) = match kind {
+        Btn::Primary => (p.primary, p.on_primary, p.primary),
+        Btn::Secondary => (p.surface_container, p.text, p.outline),
+        Btn::Ghost => (rune::Color::TRANSPARENT, p.text_secondary, rune::Color::TRANSPARENT),
+        Btn::Danger => (p.error_container, p.error, p.error.alpha(0.4)),
+    };
+    el()
+        .key(key)
+        .role("button")
+        .label(label.to_string())
+        .focusable(true)
+        .h(40.0)
+        .px(design::space::MD)
+        .center()
+        .radius(design::radius::LG)
+        .fill(fill)
+        .border(1.0, border)
+        .hover(p.hover)
+        .press(p.press)
+        .on_press_tx(action)
+        .child(text(label.to_string()).font(design::type_::BUTTON).color(ink).a11y_hidden())
 }
 
 fn picker(
@@ -995,22 +1129,25 @@ fn picker(
     options: &[&str],
     current: usize,
     is_open: bool,
-    t: tok::Theme,
+    p: design::Palette,
     choose: impl Fn(&mut AppState, usize) + Clone + 'static,
 ) -> El {
     let shown = options.get(current).copied().unwrap_or("");
-    let mut stack = col().key(key).gap(space::S1);
+    let mut stack = col().key(key).gap(design::space::XS);
     stack = stack.child(
         el()
             .key(format!("{key}-trigger"))
             .role("button")
             .label(label.to_string())
-            .h(32.0)
-            .px(space::S3)
+            .h(40.0)
+            .px(design::space::MD)
             .center_y()
             .justify_between()
-            .radius(radius::MD)
-            .fill(t.control_off)
+            .gap(design::space::SM)
+            .radius(design::radius::LG)
+            .fill(p.surface_container)
+            .border(1.0, p.outline)
+            .hover(p.hover)
             .on_press(move |s: &mut AppState| {
                 s.open_select = if s.open_select.as_deref() == Some(key) {
                     None
@@ -1018,10 +1155,18 @@ fn picker(
                     Some(key.to_string())
                 };
             })
-            .child(text(shown.to_string()).font(type_::LABEL).color(t.text)),
+            .child(text(shown.to_string()).font(design::type_::LABEL).color(p.text))
+            .child(text("▾".to_string()).font(design::type_::META).color(p.text_muted)),
     );
     if is_open {
-        let mut list = col().key(format!("{key}-options")).gap(1.0);
+        let mut list = col()
+            .key(format!("{key}-options"))
+            .gap(1.0)
+            .padding(design::space::XS)
+            .radius(design::radius::XL)
+            .fill(p.surface_high)
+            .border(1.0, p.outline)
+            .shadow(4.0, 16.0, p.shadow);
         for (i, opt) in options.iter().enumerate() {
             let o = (*opt).to_string();
             let choose = choose.clone();
@@ -1030,17 +1175,17 @@ fn picker(
                     .key(format!("{key}-opt-{i}"))
                     .role("option")
                     .label(o.clone())
-                    .h(28.0)
-                    .px(space::S3)
+                    .h(32.0)
+                    .px(design::space::SM)
                     .center_y()
-                    .radius(radius::SM)
-                    .fill(if i == current { t.indicator } else { t.card })
-                    .hover(t.hover)
+                    .radius(design::radius::MD)
+                    .fill(if i == current { p.primary_container } else { p.surface_high })
+                    .hover(p.hover)
                     .on_press(move |s: &mut AppState| {
                         choose(s, i);
                         s.open_select = None;
                     })
-                    .child(text(o).font(type_::LABEL).color(t.text)),
+                    .child(text(o).font(design::type_::LABEL).color(p.text)),
             );
         }
         stack = stack.child(list);
@@ -1048,167 +1193,224 @@ fn picker(
     stack
 }
 
-fn accent() -> rune::Color {
-    tok::accent(0, true)
-}
+fn pluck_view(s: &AppState, p: design::Palette) -> El {
+    let mut root = col()
+        .key("view-pluck")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(design::space::MD);
 
-fn button_tx(
-    key: &'static str,
-    label: &str,
-    t: tok::Theme,
-    primary: bool,
-    action: impl Fn(&mut AppState, &mut Tx) + 'static,
-) -> El {
-    el()
-        .key(key)
-        .role("button")
-        .label(label.to_string())
-        .focusable(true)
-        .h(32.0)
-        .px(space::S3)
-        .center()
-        .radius(radius::MD)
-        .fill(if primary { accent() } else { t.control_off })
-        .hover(if primary { accent().alpha(0.88) } else { t.hover })
-        .press(t.press)
-        .on_press_tx(action)
+    // URL card.
+    let mut input_card = design::card(&p)
+        .key("input-card")
+        .w_full()
+        .padding(design::space::MD)
+        .gap(design::space::SM);
+    input_card = input_card
         .child(
-            text(label.to_string())
-                .font(type_::LABEL)
-                .color(if primary { rune::Color::WHITE } else { t.text })
-                .a11y_hidden(),
+            row().justify_between().items_center()
+                .child(text("Video or playlist URLs".to_string()).font(design::type_::TITLE).color(p.text))
+                .child(text("YouTube · X · TikTok · Instagram · 1,000+ sites".to_string()).font(design::type_::META).color(p.text_secondary)),
         )
-}
+        .child(
+            text_input(&s.urls, design::type_::BODY)
+                .key("urls")
+                .placeholder("Paste one or more video or playlist links…", p.text_muted)
+                .w_full()
+                .h(88.0)
+                .padding(design::space::SM)
+                .radius(design::radius::XL)
+                .fill(p.surface_container)
+                .border(1.0, p.outline)
+                .color(p.text)
+                .on_edit(|s: &mut AppState| &mut s.urls),
+        )
+        .child(
+            row()
+                .key("input-actions")
+                .gap(design::space::SM)
+                .items_center()
+                .child(
+                    el()
+                        .key("playlist")
+                        .role("switch")
+                        .label("Playlist")
+                        .checked(s.playlist_mode)
+                        .focusable(true)
+                        .h(40.0)
+                        .px(design::space::MD)
+                        .center_y()
+                        .radius(design::radius::LG)
+                        .fill(if s.playlist_mode { p.primary_container } else { p.surface_container })
+                        .border(1.0, if s.playlist_mode { p.primary.alpha(0.4) } else { p.outline })
+                        .on_press(|s: &mut AppState| s.playlist_mode = !s.playlist_mode)
+                        .child(
+                            text("Playlist".to_string())
+                                .font(design::type_::LABEL)
+                                .color(if s.playlist_mode { p.on_primary_container } else { p.text }),
+                        ),
+                )
+                .child(el().grow(1.0))
+                .child(button("clear-input", "Clear", &p, Btn::Ghost, |s: &mut AppState| s.urls.clear()))
+                .child(button("analyze", "Analyze", &p, Btn::Secondary, analyze)),
+        );
+    root = root.child(input_card);
 
-fn pluck_view(s: &AppState, t: tok::Theme, dark: bool) -> El {
-    let mut root = col().key("view-pluck").w_full().grow(1.0).min_h(0.0).gap(space::S3);
-    root = root.child(section_title("Pluck", t));
-
-    root = root.child(
-        col()
-            .key("input")
-            .gap(space::S2)
-            .child(
-                text_input(&s.urls, type_::BODY)
-                    .key("urls")
-                    .placeholder("Paste one or more video or playlist links…", t.text_secondary)
-                    .w_full()
-                    .h(72.0)
-                    .padding(space::S3)
-                    .radius(radius::MD)
-                    .fill(t.card)
-                    .color(t.text)
-                    .on_edit(|s: &mut AppState| &mut s.urls),
-            )
-            .child(
-                row()
-                    .key("input-actions")
-                    .gap(space::S2)
-                    .center_y()
-                    .child(
-                        el().key("playlist").role("switch").label("Playlist").checked(s.playlist_mode)
-                            .focusable(true).h(28.0).px(space::S3).center_y().radius(radius::MD)
-                            .fill(if s.playlist_mode { accent() } else { t.control_off })
-                            .on_press(|s: &mut AppState| s.playlist_mode = !s.playlist_mode)
-                            .child(text("Playlist").font(type_::LABEL).color(if s.playlist_mode { rune::Color::WHITE } else { t.text })),
-                    )
-                    .child(button("analyze", "Analyze", t, false, analyze))
-                    .child(button("clear-input", "Clear", t, false, |s: &mut AppState| s.urls.clear())),
-            ),
-    );
-
+    // Analysis results.
     if !s.tiles.is_empty() {
-        let mut grid = col().key("tiles").gap(space::S2);
+        let mut grid = col().key("tiles").gap(design::space::SM);
         for (i, tile) in s.tiles.iter().enumerate() {
             let selected = tile.selected;
             let status = tile.status.clone();
             let title = tile.title.clone();
+            let kind = tile.meta.as_ref().map(|m| m.kind.clone()).unwrap_or_default();
             grid = grid.child(
                 row()
                     .key(format!("tile-{i}"))
-                    .h(48.0)
-                    .px(space::S3)
-                    .gap(space::S3)
-                    .center_y()
-                    .radius(radius::MD)
-                    .fill(if selected { t.indicator } else { t.card })
-                    .hover(t.hover)
+                    .h(56.0)
+                    .px(design::space::SM)
+                    .gap(design::space::SM)
+                    .items_center()
+                    .radius(design::radius::XL)
+                    .fill(if selected { p.primary_container } else { p.surface })
+                    .border(1.0, if selected { p.primary.alpha(0.4) } else { p.border })
+                    .hover(p.hover)
                     .on_press(move |s: &mut AppState| s.tiles[i].selected = !s.tiles[i].selected)
+                    .child(design::tile(&p, if kind.contains("playlist") { "≡" } else { "▶" }, design::Tone::Primary, 36.0))
                     .child(
-                        el().key(format!("tile-check-{i}"))
-                            .size(14.0, 14.0)
-                            .radius(3.0)
-                            .fill(if selected { accent() } else { t.control_off }),
+                        col().grow(1.0).shrink().gap(2.0)
+                            .child(text(title).font(design::type_::TITLE).color(p.text))
+                            .child(text(status).font(design::type_::META).color(p.text_secondary)),
                     )
-                    .child(text(title).font(type_::BODY).color(t.text).grow(1.0).shrink())
-                    .child(text(status).font(type_::LABEL).color(t.text_secondary)),
+                    .child(
+                        el()
+                            .key(format!("tile-check-{i}"))
+                            .size(18.0, 18.0)
+                            .radius(design::radius::SM)
+                            .border(1.0, if selected { p.primary } else { p.outline })
+                            .fill(if selected { p.primary } else { rune::Color::TRANSPARENT })
+                            .center()
+                            .child(text((if selected { "✓" } else { "" }).to_string()).font(design::type_::META).color(p.on_primary)),
+                    ),
             );
         }
         root = root.child(grid);
         let has_dup = s.tiles.iter().any(|x| x.dup.is_some());
         if has_dup {
             root = root.child(
-                row().key("dup-banner").gap(space::S2).center_y()
-                    .child(text("A duplicate was found in your library.").font(type_::LABEL).color(t.text))
-                    .child(button("download-anyway", "Download anyway", t, false, |s: &mut AppState| start_pluck(s, true))),
+                row()
+                    .key("dup-banner")
+                    .gap(design::space::SM)
+                    .items_center()
+                    .padding(design::space::SM)
+                    .radius(design::radius::XL)
+                    .fill(p.tertiary_container)
+                    .border(1.0, p.tertiary.alpha(0.4))
+                    .child(text("A duplicate was found in your library.".to_string()).font(design::type_::LABEL).color(p.on_tertiary_container).grow(1.0))
+                    .child(button("download-anyway", "Download anyway", &p, Btn::Secondary, |s: &mut AppState| start_pluck(s, true))),
             );
         }
         root = root.child(
-            row().key("quality-row").gap(space::S3).center_y()
-                .child(picker("quality", "Quality", &QUALITIES, quality_index(&s.settings.quality), s.open_select.as_deref() == Some("quality"), t, |s, i| {
+            row()
+                .key("quality-row")
+                .gap(design::space::SM)
+                .items_center()
+                .child(picker("quality", "Quality", &QUALITIES, quality_index(&s.settings.quality), s.open_select.as_deref() == Some("quality"), p, |s, i| {
                     s.settings.quality = QUALITIES[i].to_string();
                     s.persist_settings();
                 }))
-                .child(picker("browser", "Browser cookies", &BROWSERS, browser_index(&s.settings.cookies_browser), s.open_select.as_deref() == Some("browser"), t, |s, i| {
+                .child(picker("browser", "Browser cookies", &BROWSERS, browser_index(&s.settings.cookies_browser), s.open_select.as_deref() == Some("browser"), p, |s, i| {
                     s.settings.cookies_browser = BROWSERS[i].to_string();
                     s.persist_settings();
                 }))
-                .child(button_tx("browse", "Destination…", t, false, browse_destination))
-                .child(button("pluck", "Pluck", t, true, |s: &mut AppState| start_pluck(s, false))),
+                .child(button_tx("browse", "Destination…", &p, Btn::Secondary, browse_destination))
+                .child(el().grow(1.0))
+                .child(button("pluck", "Pluck", &p, Btn::Primary, |s: &mut AppState| start_pluck(s, false))),
         );
-        root = root.child(text(format!("Destination: {}", s.settings.dest_dir)).font(type_::LABEL).color(t.text_secondary));
+        root = root.child(
+            text(format!("Destination: {}", s.settings.dest_dir))
+                .font(design::type_::META)
+                .color(p.text_secondary),
+        );
     }
 
-    // Downloads table
-    let mut table = col().key("downloads").gap(1.0);
+    // Transfers.
+    let mut transfers = col().key("downloads").gap(design::space::SM);
+    transfers = transfers.child(
+        row().justify_between().items_center()
+            .child(design::section_label(&p, "Active transfers"))
+            .child(
+                row().gap(design::space::SM).items_center()
+                    .child(design::pill(&p, &format!("{} active", s.jobs.iter().filter(|j| !j.done).count()), design::Tone::Secondary))
+                    .child(button("clear-finished", "Clear finished", &p, Btn::Ghost, clear_finished)),
+            ),
+    );
+    if s.jobs.is_empty() {
+        transfers = transfers.child(
+            design::card(&p)
+                .key("downloads-empty")
+                .w_full()
+                .padding(design::space::LG)
+                .items_center()
+                .gap(design::space::SM)
+                .child(design::tile(&p, "↓", design::Tone::Primary, 44.0))
+                .child(text("No transfers yet".to_string()).font(design::type_::TITLE).color(p.text))
+                .child(text("Analyze a link above to start a download.".to_string()).font(design::type_::META).color(p.text_secondary)),
+        );
+    }
     for j in s.jobs.iter().rev() {
         let (id, title, status, progress, friendly, paused, done) =
             (j.id, j.title.clone(), j.status.clone(), j.progress, j.friendly.clone(), j.paused, j.done);
-        let mut r = row()
+        let tone = if done {
+            if status == "Failed" { design::Tone::Danger } else { design::Tone::Success }
+        } else if paused {
+            design::Tone::Tertiary
+        } else if status == "Queued" {
+            design::Tone::Tertiary
+        } else {
+            design::Tone::Secondary
+        };
+        let mut row_card = design::card(&p)
             .key(format!("job-{id}"))
-            .h(38.0)
-            .px(space::S3)
-            .gap(space::S3)
-            .center_y()
-            .radius(radius::SM)
-            .fill(t.card)
-            .child(text(title).font(type_::BODY).color(t.text).grow(1.0).shrink())
-            .child(text(format!("{progress:.0}%")).font(type_::LABEL).color(t.text_secondary))
-            .child(text(status).font(type_::LABEL).color(t.text_secondary));
+            .w_full()
+            .padding(design::space::SM)
+            .gap(design::space::SM)
+            .child(
+                row().gap(design::space::SM).items_center()
+                    .child(design::tile(&p, if done { "✓" } else if paused { "❚❚" } else { "↓" }, tone, 36.0))
+                    .child(
+                        col().grow(1.0).shrink().gap(2.0)
+                            .child(text(title).font(design::type_::TITLE).color(p.text))
+                            .child(text(format!("{progress:.0}% · {status}")).font(design::type_::META).color(p.text_secondary)),
+                    )
+                    .child(design::pill(&p, &status, tone)),
+            )
+            .child(design::progress(&p, (progress / 100.0) as f32, 6.0));
         if !friendly.is_empty() {
-            r = r.child(text(friendly).font(type_::LABEL).color(t.text_secondary).shrink());
+            row_card = row_card.child(text(friendly).font(design::type_::META).color(p.error));
         }
+        let mut actions = row().gap(design::space::SM).items_center();
         if done {
-            r = r.child(button("job-retry", "Retry", t, false, move |s: &mut AppState| retry_job(s, id)));
+            actions = actions.child(button("job-retry", "Retry", &p, Btn::Secondary, move |s: &mut AppState| retry_job(s, id)));
         } else {
             let label = if paused { "Resume" } else { "Pause" };
-            r = r.child(button("job-pause", label, t, false, move |s: &mut AppState| pause_job(s, id)));
-            r = r.child(button("job-cancel", "Cancel", t, false, move |s: &mut AppState| cancel_job(s, id)));
-            r = r.child(button("job-park", "Park", t, false, move |s: &mut AppState| park_job(s, id)));
+            actions = actions
+                .child(button("job-pause", label, &p, Btn::Secondary, move |s: &mut AppState| pause_job(s, id)))
+                .child(button("job-cancel", "Cancel", &p, Btn::Danger, move |s: &mut AppState| cancel_job(s, id)))
+                .child(button("job-park", "Park", &p, Btn::Ghost, move |s: &mut AppState| park_job(s, id)));
         }
-        table = table.child(r);
+        row_card = row_card.child(actions);
+        transfers = transfers.child(row_card);
     }
-    root = root.child(table);
-    if s.jobs.iter().any(|j| j.done) {
-        root = root.child(button("clear-finished", "Clear finished", t, false, clear_finished));
-    }
-    let _ = dark;
+    root = root.child(transfers);
     root
 }
 
 fn quality_index(q: &str) -> usize {
     QUALITIES.iter().position(|x| *x == q).unwrap_or(0)
 }
+
 fn browser_index(b: &str) -> usize {
     BROWSERS.iter().position(|x| *x == b).unwrap_or(0)
 }
@@ -1226,134 +1428,294 @@ fn browse_destination(s: &mut AppState, tx: &mut Tx) {
     });
 }
 
-fn queue_view(s: &AppState, t: tok::Theme) -> El {
-    let mut root = col().key("view-queue").w_full().grow(1.0).min_h(0.0).gap(space::S3)
-        .child(section_title("Queue", t));
-    let mut table = col().key("queue-list").gap(1.0);
+fn queue_view(s: &AppState, p: design::Palette) -> El {
+    let mut root = col()
+        .key("view-queue")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(design::space::MD);
+    root = root.child(
+        row()
+            .items_center()
+            .justify_between()
+            .child(
+                row().items_center().gap(design::space::SM)
+                    .child(design::section_label(&p, "Queued transfers"))
+                    .child(design::pill(&p, &format!("{} waiting", s.queue.len()), design::Tone::Tertiary)),
+            )
+            .child(button("q-all", "Download all", &p, Btn::Primary, |s: &mut AppState| {
+                if !s.queue.is_empty() {
+                    start_queued(s, 0);
+                }
+            })),
+    );
+    if s.queue.is_empty() {
+        root = root.child(
+            design::card(&p)
+                .key("queue-empty")
+                .w_full()
+                .padding(design::space::LG)
+                .items_center()
+                .gap(design::space::SM)
+                .child(design::tile(&p, "≡", design::Tone::Tertiary, 44.0))
+                .child(text("Nothing queued".to_string()).font(design::type_::TITLE).color(p.text))
+                .child(text("Parked transfers wait here.".to_string()).font(design::type_::META).color(p.text_secondary)),
+        );
+        return root;
+    }
+    let mut list = col().key("queue-list").gap(design::space::SM);
     for (i, item) in s.queue.iter().enumerate() {
-        table = table.child(
-            row().key(format!("q-{i}")).h(38.0).px(space::S3).gap(space::S3).center_y().fill(t.card)
-                .child(text(item.title.clone()).font(type_::BODY).color(t.text).grow(1.0).shrink())
-                .child(text(item.quality.clone()).font(type_::LABEL).color(t.text_secondary))
-                .child(button("q-start", "Start", t, false, move |s: &mut AppState| start_queued(s, i)))
-                .child(button("q-remove", "Remove", t, false, move |s: &mut AppState| remove_queued(s, i))),
+        list = list.child(
+            design::card(&p)
+                .key(format!("q-{i}"))
+                .w_full()
+                .padding(design::space::SM)
+                .gap(design::space::SM)
+                .child(
+                    row().items_center().gap(design::space::SM)
+                        .child(design::tile(&p, "≡", design::Tone::Tertiary, 36.0))
+                        .child(
+                            col().grow(1.0).shrink().gap(2.0)
+                                .child(text(item.title.clone()).font(design::type_::TITLE).color(p.text))
+                                .child(text("Waiting in queue".to_string()).font(design::type_::META).color(p.text_secondary)),
+                        )
+                        .child(design::pill(&p, &item.quality, design::Tone::Primary)),
+                )
+                .child(
+                    row().gap(design::space::SM).items_center().justify_end()
+                        .child(button("q-start", "Start", &p, Btn::Primary, move |s: &mut AppState| start_queued(s, i)))
+                        .child(button("q-remove", "Remove", &p, Btn::Danger, move |s: &mut AppState| remove_queued(s, i))),
+                ),
         );
     }
-    root = root.child(table);
-    if !s.queue.is_empty() {
-        root = root.child(button("q-all", "Download all", t, true, |s: &mut AppState| {
-            if !s.queue.is_empty() {
-                start_queued(s, 0);
-            }
-        }));
-    }
+    root = root.child(list);
     root
 }
 
-fn history_view(s: &AppState, t: tok::Theme) -> El {
-    let mut root = col().key("view-history").w_full().grow(1.0).min_h(0.0).gap(space::S3)
-        .child(section_title("History", t));
-    let mut table = col().key("history-list").gap(1.0);
+fn history_view(s: &AppState, p: design::Palette) -> El {
+    let mut root = col()
+        .key("view-history")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(design::space::MD);
+    root = root.child(
+        row()
+            .items_center()
+            .justify_between()
+            .child(
+                row().items_center().gap(design::space::SM)
+                    .child(design::section_label(&p, "Downloaded files"))
+                    .child(design::pill(&p, &format!("{} downloads", s.history_rows.len()), design::Tone::Secondary)),
+            )
+            .child(button("h-clear", "Clear history", &p, Btn::Ghost, |s: &mut AppState| {
+                let _ = history::history_clear(compat::app_handle());
+                refresh_history(s);
+            })),
+    );
+    if s.history_rows.is_empty() {
+        root = root.child(
+            design::card(&p)
+                .key("history-empty")
+                .w_full()
+                .padding(design::space::LG)
+                .items_center()
+                .gap(design::space::SM)
+                .child(design::tile(&p, "▤", design::Tone::Secondary, 44.0))
+                .child(text("No downloads yet".to_string()).font(design::type_::TITLE).color(p.text))
+                .child(text("Finished transfers land here.".to_string()).font(design::type_::META).color(p.text_secondary)),
+        );
+        return root;
+    }
+    let mut list = col().key("history-list").gap(design::space::SM);
     for (i, h) in s.history_rows.iter().enumerate() {
         let title = h.get("title").and_then(Value::as_str).unwrap_or("Untitled").to_string();
         let platform = h.get("platform").and_then(Value::as_str).unwrap_or("").to_string();
         let status = h.get("status").and_then(Value::as_str).unwrap_or("").to_string();
         let id = h.get("id").and_then(Value::as_str).unwrap_or("").to_string();
         let url = h.get("url").and_then(Value::as_str).unwrap_or("").to_string();
-        table = table.child(
-            row().key(format!("h-{i}")).h(38.0).px(space::S3).gap(space::S3).center_y().fill(t.card)
-                .child(text(title).font(type_::BODY).color(t.text).grow(1.0).shrink())
-                .child(text(platform).font(type_::LABEL).color(t.text_secondary))
-                .child(text(status).font(type_::LABEL).color(t.text_secondary))
-                .child(button("h-again", "Download again", t, false, move |s: &mut AppState| {
-                    if !url.is_empty() {
-                        s.urls = TextEdit::new(url.clone());
-                        s.screen = Screen::Pluck;
-                        analyze(s);
-                    }
-                }))
-                .child(button("h-remove", "Remove", t, false, move |s: &mut AppState| {
-                    let _ = history::history_remove(compat::app_handle(), id.clone());
-                    refresh_history(s);
-                })),
+        let ok = status.to_lowercase().contains("complete") || status.to_lowercase() == "done";
+        list = list.child(
+            design::card(&p)
+                .key(format!("h-{i}"))
+                .w_full()
+                .padding(design::space::SM)
+                .gap(design::space::SM)
+                .child(
+                    row().items_center().gap(design::space::SM)
+                        .child(design::tile(&p, "▤", if ok { design::Tone::Success } else { design::Tone::Danger }, 36.0))
+                        .child(
+                            col().grow(1.0).shrink().gap(2.0)
+                                .child(text(title).font(design::type_::TITLE).color(p.text))
+                                .child(
+                                    row().gap(design::space::SM).items_center()
+                                        .child(text(platform).font(design::type_::META).color(p.text_secondary))
+                                        .child(design::pill(&p, &status, if ok { design::Tone::Success } else { design::Tone::Danger })),
+                                ),
+                        ),
+                )
+                .child(
+                    row().gap(design::space::SM).items_center().justify_end()
+                        .child(button("h-again", "Download again", &p, Btn::Secondary, move |s: &mut AppState| {
+                            if !url.is_empty() {
+                                s.urls = TextEdit::new(url.clone());
+                                s.screen = Screen::Pluck;
+                                analyze(s);
+                            }
+                        }))
+                        .child(button("h-remove", "Remove", &p, Btn::Danger, move |s: &mut AppState| {
+                            let _ = history::history_remove(compat::app_handle(), id.clone());
+                            refresh_history(s);
+                        })),
+                ),
         );
     }
-    root = root.child(table);
-    root = root.child(button("h-clear", "Clear history", t, false, |s: &mut AppState| {
-        let _ = history::history_clear(compat::app_handle());
-        refresh_history(s);
-    }));
+    root = root.child(list);
     root
 }
 
-fn saved_view(s: &AppState, t: tok::Theme) -> El {
-    let mut root = col().key("view-saved").w_full().grow(1.0).min_h(0.0).gap(space::S3)
-        .child(section_title("Saved", t));
-    let sites: Vec<String> = if s.saved_sites.is_empty() { vec!["All connected".into()] } else { s.saved_sites.clone() };
+fn saved_view(s: &AppState, p: design::Palette) -> El {
+    let mut root = col()
+        .key("view-saved")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(design::space::MD);
+    let sites: Vec<String> = if s.saved_sites.is_empty() {
+        vec!["All connected".into()]
+    } else {
+        s.saved_sites.clone()
+    };
     root = root.child(
-        row().key("saved-controls").gap(space::S3).center_y()
-            .child(picker("saved-site", "Site", &sites.iter().map(|x| x.as_str()).collect::<Vec<_>>(), s.saved_site_index, s.open_select.as_deref() == Some("saved-site"), t, |s, i| {
-                s.saved_site_index = i;
-                load_saved(s);
-            }))
-            .child(button("saved-refresh", "Refresh", t, false, |s: &mut AppState| load_saved(s)))
-            .child(button("saved-all", "Download all", t, true, |s: &mut AppState| {
-                let links: Vec<String> = s.saved.iter().map(|x| x.url.clone()).collect();
-                s.urls = TextEdit::new(links.join("\n"));
-                s.screen = Screen::Pluck;
-                analyze(s);
-            })),
+        design::card(&p)
+            .key("saved-controls-card")
+            .w_full()
+            .padding(design::space::SM)
+            .child(
+                row().key("saved-controls").gap(design::space::SM).items_center()
+                    .child(picker("saved-site", "Site", &sites.iter().map(|x| x.as_str()).collect::<Vec<_>>(), s.saved_site_index, s.open_select.as_deref() == Some("saved-site"), p, |s, i| {
+                        s.saved_site_index = i;
+                        load_saved(s);
+                    }))
+                    .child(button("saved-refresh", "Refresh", &p, Btn::Secondary, |s: &mut AppState| load_saved(s)))
+                    .child(el().grow(1.0))
+                    .child(button("saved-all", "Pluck all", &p, Btn::Primary, |s: &mut AppState| {
+                        let links: Vec<String> = s.saved.iter().map(|x| x.url.clone()).collect();
+                        s.urls = TextEdit::new(links.join("\n"));
+                        s.screen = Screen::Pluck;
+                        analyze(s);
+                    })),
+            ),
     );
-    let mut grid = col().key("saved-grid").gap(space::S2).grow(1.0).min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false });
+    let mut grid = col()
+        .key("saved-grid")
+        .gap(design::space::SM)
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(rune::ScrollSpec { stick_bottom: false });
+    if s.saved.is_empty() {
+        grid = grid.child(
+            design::card(&p)
+                .key("saved-empty")
+                .w_full()
+                .padding(design::space::LG)
+                .items_center()
+                .gap(design::space::SM)
+                .child(design::tile(&p, "★", design::Tone::Tertiary, 44.0))
+                .child(text("Nothing saved".to_string()).font(design::type_::TITLE).color(p.text))
+                .child(text("Connect a site in Settings → Cookies, then refresh.".to_string()).font(design::type_::META).color(p.text_secondary)),
+        );
+    }
     for item in &s.saved {
         grid = grid.child(
-            row().key(format!("saved-{}", item.id)).h(44.0).px(space::S3).center_y().fill(t.card)
-                .child(text(item.title.clone()).font(type_::BODY).color(t.text).grow(1.0).shrink())
-                .child(text(item.site.clone()).font(type_::LABEL).color(t.text_secondary)),
+            design::card(&p)
+                .key(format!("saved-{}", item.id))
+                .w_full()
+                .padding(design::space::SM)
+                .child(
+                    row().items_center().gap(design::space::SM)
+                        .child(design::tile(&p, "★", design::Tone::Tertiary, 36.0))
+                        .child(
+                            col().grow(1.0).shrink().gap(2.0)
+                                .child(text(item.title.clone()).font(design::type_::TITLE).color(p.text))
+                                .child(text(item.site.clone()).font(design::type_::META).color(p.text_secondary)),
+                        ),
+                ),
         );
     }
     root = root.child(grid);
     root
 }
 
-fn search_view(s: &AppState, t: tok::Theme) -> El {
-    let mut root = col().key("view-search").w_full().grow(1.0).min_h(0.0).gap(space::S3)
-        .child(section_title("Search", t));
+fn search_view(s: &AppState, p: design::Palette) -> El {
+    let mut root = col()
+        .key("view-search")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(design::space::MD);
     let site_names: Vec<String> = s.sites.iter().map(|x| x.name.clone()).collect();
     root = root.child(
-        row().key("search-controls").gap(space::S3).center_y()
-            .child(picker("site", "Site", &site_names.iter().map(|x| x.as_str()).collect::<Vec<_>>(), s.site_index, s.open_select.as_deref() == Some("site"), t, |s, i| {
-                s.site_index = i;
-            }))
+        design::card(&p)
+            .key("search-controls-card")
+            .w_full()
+            .padding(design::space::SM)
             .child(
-                text_input(&s.query, type_::BODY)
-                    .key("query")
-                    .placeholder("Search anime…", t.text_secondary)
-                    .w(220.0)
-                    .h(32.0)
-                    .px(space::S3)
-                    .radius(radius::MD)
-                    .fill(t.card)
-                    .color(t.text)
-                    .on_edit(|s: &mut AppState| &mut s.query)
-                    .on_submit(|s: &mut AppState, _| run_search(s)),
-            )
-            .child(picker("translation", "Track", &TRANSLATIONS, s.translation, s.open_select.as_deref() == Some("translation"), t, |s, i| s.translation = i))
-            .child(button("search-go", "Search", t, true, run_search)),
+                row().key("search-controls").gap(design::space::SM).items_center()
+                    .child(picker("site", "Site", &site_names.iter().map(|x| x.as_str()).collect::<Vec<_>>(), s.site_index, s.open_select.as_deref() == Some("site"), p, |s, i| {
+                        s.site_index = i;
+                    }))
+                    .child(
+                        text_input(&s.query, design::type_::BODY)
+                            .key("query")
+                            .placeholder("Search anime…", p.text_muted)
+                            .w_fit()
+                            .min_w(220.0)
+                            .h(40.0)
+                            .px(design::space::MD)
+                            .radius(design::radius::LG)
+                            .fill(p.surface_container)
+                            .border(1.0, p.outline)
+                            .color(p.text)
+                            .on_edit(|s: &mut AppState| &mut s.query)
+                            .on_submit(|s: &mut AppState, _| run_search(s)),
+                    )
+                    .child(picker("translation", "Track", &TRANSLATIONS, s.translation, s.open_select.as_deref() == Some("translation"), p, |s, i| s.translation = i))
+                    .child(el().grow(1.0))
+                    .child(button("search-go", "Search", &p, Btn::Primary, run_search)),
+            ),
     );
-    let mut grid = col().key("results").gap(space::S2).grow(1.0).min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false });
+    let mut results = row()
+        .key("results")
+        .flex_wrap()
+        .gap(design::space::SM)
+        .w_full();
     for r in &s.results {
         let id = r.id.clone();
         let title = r.title.clone();
-        grid = grid.child(
-            el().key(format!("result-{id}")).h(52.0).px(space::S3).center_y().fill(t.card).hover(t.hover)
+        results = results.child(
+            design::card(&p)
+                .key(format!("result-{id}"))
+                .w(240.0)
+                .padding(design::space::SM)
+                .gap(design::space::SM)
+                .hover(p.hover)
                 .on_press(move |s: &mut AppState| open_detail(s, id.clone()))
-                .child(text(title).font(type_::BODY).color(t.text)),
+                .child(
+                    row().items_center().gap(design::space::SM)
+                        .child(design::tile(&p, "▶", design::Tone::Primary, 36.0))
+                        .child(text(title).font(design::type_::TITLE).color(p.text).max_lines(2)),
+                ),
         );
     }
-    root = root.child(grid);
+    root = root.child(results);
     if let Some(detail) = &s.detail {
-        let mut eps = col().key("episodes").gap(2.0).h(200.0).scroll(rune::ScrollSpec { stick_bottom: false });
+        let mut eps = col()
+            .key("episodes")
+            .gap(2.0)
+            .h(200.0)
+            .scroll(rune::ScrollSpec { stick_bottom: false });
         let mut idx = 0usize;
         for season in &detail.seasons {
             for ep in &season.episodes {
@@ -1362,8 +1724,17 @@ fn search_view(s: &AppState, t: tok::Theme) -> El {
                 let label = ep.title.clone().unwrap_or_else(|| format!("Episode {}", ep.number));
                 let selected = ep.selected;
                 eps = eps.child(
-                    el().key(format!("ep-{i}")).h(30.0).px(space::S3).center_y().fill(if selected { t.indicator } else { t.card })
-                        .hover(t.hover).on_press(move |s: &mut AppState| {
+                    el()
+                        .key(format!("ep-{i}"))
+                        .h(36.0)
+                        .px(design::space::SM)
+                        .gap(design::space::SM)
+                        .items_center()
+                        .radius(design::radius::MD)
+                        .fill(if selected { p.primary_container } else { p.surface })
+                        .border(1.0, if selected { p.primary.alpha(0.4) } else { p.border })
+                        .hover(p.hover)
+                        .on_press(move |s: &mut AppState| {
                             if let Some(d) = s.detail.as_mut() {
                                 let mut n = 0;
                                 'outer: for season in d.seasons.iter_mut() {
@@ -1377,114 +1748,227 @@ fn search_view(s: &AppState, t: tok::Theme) -> El {
                                 }
                             }
                         })
-                        .child(text(label).font(type_::LABEL).color(t.text)),
+                        .child(
+                            el().size(16.0, 16.0).radius(design::radius::SM)
+                                .fill(if selected { p.primary } else { rune::Color::TRANSPARENT })
+                                .border(1.0, if selected { p.primary } else { p.outline }),
+                        )
+                        .child(text(label).font(design::type_::LABEL).color(p.text)),
                 );
             }
         }
         root = root.child(
-            col().key("detail").gap(space::S2).child(text(detail.title.clone()).font(type_::TITLE).color(t.text)).child(eps)
-                .child(button("download-selection", "Download selected", t, true, download_selection)),
+            col()
+                .key("detail")
+                .gap(design::space::SM)
+                .padding(design::space::SM)
+                .radius(design::radius::CARD)
+                .fill(p.surface)
+                .border(1.0, p.border)
+                .child(text(detail.title.clone()).font(design::type_::PAGE).color(p.text))
+                .child(eps)
+                .child(button("download-selection", "Download selected", &p, Btn::Primary, download_selection)),
         );
     }
     root
 }
 
-fn settings_view(s: &AppState, t: tok::Theme) -> El {
-    let mut root = col().key("view-settings").w_full().grow(1.0).min_h(0.0).gap(space::S3)
-        .child(section_title("Settings", t));
-    let mut panes = row().key("settings-panes").gap(space::S2);
+fn settings_view(s: &AppState, p: design::Palette) -> El {
+    let mut root = col()
+        .key("view-settings")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(design::space::MD);
+    let mut panes = row().key("settings-panes").gap(design::space::SM).flex_wrap();
     for (i, name) in SETTINGS_PANES.iter().enumerate() {
         let active = s.settings_pane == i;
         panes = panes.child(
-            el().key(format!("pane-{i}")).h(30.0).px(space::S3).center_y().radius(radius::MD)
-                .fill(if active { t.indicator } else { t.card }).hover(t.hover)
+            el()
+                .key(format!("pane-{i}"))
+                .h(36.0)
+                .px(design::space::MD)
+                .center_y()
+                .radius(design::radius::FULL)
+                .fill(if active { p.primary_container } else { p.surface })
+                .border(1.0, if active { p.primary.alpha(0.4) } else { p.border })
+                .hover(p.hover)
                 .on_press(move |s: &mut AppState| s.settings_pane = i)
-                .child(text((*name).to_string()).font(type_::LABEL).color(t.text)),
+                .child(text((*name).to_string()).font(design::type_::LABEL).color(if active { p.on_primary_container } else { p.text_secondary })),
         );
     }
     root = root.child(panes);
 
+    let mut pane = design::card(&p)
+        .key("settings-pane")
+        .w_full()
+        .padding(design::space::MD)
+        .gap(design::space::SM);
+
     match s.settings_pane {
         0 => {
-            root = root.child(picker("quality", "Default quality", &QUALITIES, quality_index(&s.settings.quality), s.open_select.as_deref() == Some("quality"), t, |s, i| {
-                s.settings.quality = QUALITIES[i].to_string(); s.persist_settings();
-            }));
+            pane = pane.child(
+                setting_row(&p, "Default quality", "Used unless overridden on Pluck.",
+                    picker("quality", "Default quality", &QUALITIES, quality_index(&s.settings.quality), s.open_select.as_deref() == Some("quality"), p, |s, i| {
+                        s.settings.quality = QUALITIES[i].to_string();
+                        s.persist_settings();
+                    })),
+            );
             let modes = ["queue", "parallel"];
-            root = root.child(picker("mode", "Download mode", &modes, if s.settings.download_mode == "parallel" { 1 } else { 0 }, s.open_select.as_deref() == Some("mode"), t, move |s, i| {
-                s.settings.download_mode = modes[i].to_string(); s.persist_settings();
-            }));
-            let mut conc = row().key("concurrency").gap(space::S3).center_y()
-                .child(text("Concurrent downloads".to_string()).font(type_::LABEL).color(t.text));
+            pane = pane.child(
+                setting_row(&p, "Download mode", "Queue downloads one at a time or run parallel transfers.",
+                    picker("mode", "Download mode", &modes, if s.settings.download_mode == "parallel" { 1 } else { 0 }, s.open_select.as_deref() == Some("mode"), p, move |s, i| {
+                        s.settings.download_mode = modes[i].to_string();
+                        s.persist_settings();
+                    })),
+            );
+            let mut conc = row().key("concurrency").gap(design::space::SM).items_center();
             for n in 1..=8u32 {
                 let active = s.settings.max_concurrent_downloads == n;
                 conc = conc.child(
-                    el().key(format!("conc-{n}")).size(26.0, 26.0).center().radius(radius::SM)
-                        .fill(if active { accent() } else { t.control_off })
-                        .on_press(move |s: &mut AppState| { s.settings.max_concurrent_downloads = n; s.persist_settings(); })
-                        .child(text(n.to_string()).font(type_::LABEL).color(if active { rune::Color::WHITE } else { t.text })),
+                    el()
+                        .key(format!("conc-{n}"))
+                        .size(36.0, 36.0)
+                        .center()
+                        .radius(design::radius::MD)
+                        .fill(if active { p.primary_container } else { p.surface_container })
+                        .border(1.0, if active { p.primary.alpha(0.4) } else { p.border })
+                        .on_press(move |s: &mut AppState| {
+                            s.settings.max_concurrent_downloads = n;
+                            s.persist_settings();
+                        })
+                        .child(text(n.to_string()).font(design::type_::NUMERIC).color(if active { p.on_primary_container } else { p.text })),
                 );
             }
-            root = root.child(conc);
+            pane = pane.child(setting_row(&p, "Max concurrent downloads", "Active simultaneous transfers in parallel mode.", conc));
             let themes = ["system", "light", "dark"];
-            root = root.child(picker("theme", "Theme", &themes, theme_index(&s.settings.theme_mode), s.open_select.as_deref() == Some("theme"), t, move |s, i| {
-                s.settings.theme_mode = themes[i].to_string(); s.persist_settings();
-            }));
-            root = root.child(button_tx("browse", "Destination…", t, false, browse_destination));
-            root = root.child(text(format!("Destination: {}", s.settings.dest_dir)).font(type_::LABEL).color(t.text_secondary));
-            root = root.child(button("clear-temp", "Clear temporary files", t, false, |s: &mut AppState| {
-                let state: crate::compat::State<PluckState> = compat::app_handle().state();
-                match commands::clear_temp(state, s.settings.dest_dir.clone()) {
-                    Ok(n) => s.toast(format!("Removed {n} temporary items")),
-                    Err(e) => s.toast(e),
-                }
-            }));
+            pane = pane.child(
+                setting_row(&p, "Theme", "System follows the desktop appearance.",
+                    picker("theme", "Theme", &themes, theme_index(&s.settings.theme_mode), s.open_select.as_deref() == Some("theme"), p, move |s, i| {
+                        s.settings.theme_mode = themes[i].to_string();
+                        s.persist_settings();
+                    })),
+            );
+            pane = pane.child(
+                setting_row(&p, "Download folder", s.settings.dest_dir.as_str(),
+                    button_tx("browse", "Choose…", &p, Btn::Secondary, browse_destination)),
+            );
+            pane = pane.child(
+                setting_row(&p, "Temporary files", "Partial segments are cleaned safely.",
+                    button("clear-temp", "Clear temp files", &p, Btn::Secondary, |s: &mut AppState| {
+                        let state: crate::compat::State<PluckState> = compat::app_handle().state();
+                        match commands::clear_temp(state, s.settings.dest_dir.clone()) {
+                            Ok(n) => s.toast(format!("Removed {n} temporary items")),
+                            Err(e) => s.toast(e),
+                        }
+                    })),
+            );
         }
         1 => {
-            root = root.child(
-                el().key("auto-update").role("switch").checked(s.settings.auto_update).focusable(true)
-                    .h(30.0).px(space::S3).center_y().radius(radius::MD)
-                    .fill(if s.settings.auto_update { accent() } else { t.control_off })
-                    .on_press(|s: &mut AppState| { s.settings.auto_update = !s.settings.auto_update; s.persist_settings(); })
-                    .child(text(if s.settings.auto_update { "Auto-update: on" } else { "Auto-update: off" }.to_string()).font(type_::LABEL).color(rune::Color::WHITE)),
+            pane = pane.child(
+                setting_row(&p, "Auto-update", "Check for updates when the app starts.",
+                    el()
+                        .key("auto-update")
+                        .role("switch")
+                        .label("Auto-update")
+                        .checked(s.settings.auto_update)
+                        .focusable(true)
+                        .h(36.0)
+                        .px(design::space::MD)
+                        .center_y()
+                        .radius(design::radius::FULL)
+                        .fill(if s.settings.auto_update { p.primary } else { p.surface_container })
+                        .border(1.0, if s.settings.auto_update { p.primary } else { p.outline })
+                        .on_press(|s: &mut AppState| {
+                            s.settings.auto_update = !s.settings.auto_update;
+                            s.persist_settings();
+                        })
+                        .child(
+                            text(if s.settings.auto_update { "On" } else { "Off" }.to_string())
+                                .font(design::type_::LABEL)
+                                .color(if s.settings.auto_update { p.on_primary } else { p.text_secondary }),
+                        )),
             );
-            root = root.child(button_tx("check-update", "Check for updates", t, false, check_update));
+            pane = pane.child(button_tx("check-update", "Check for updates", &p, Btn::Primary, check_update));
         }
         2 => {
-            root = root.child(
-                row().key("cookie-input").gap(space::S2).center_y()
+            pane = pane.child(
+                row().key("cookie-input").gap(design::space::SM).items_center()
                     .child(
-                        text_input(&s.cookie_name, type_::BODY).key("cookie-name").placeholder("Profile name", t.text_secondary)
-                            .w(180.0).h(32.0).px(space::S3).radius(radius::MD).fill(t.card).color(t.text)
+                        text_input(&s.cookie_name, design::type_::BODY)
+                            .key("cookie-name")
+                            .placeholder("Profile name", p.text_muted)
+                            .w(200.0)
+                            .h(40.0)
+                            .px(design::space::MD)
+                            .radius(design::radius::LG)
+                            .fill(p.surface_container)
+                            .border(1.0, p.outline)
+                            .color(p.text)
                             .on_edit(|s: &mut AppState| &mut s.cookie_name),
                     )
-                    .child(button_tx("import-cookie", "Import cookies.txt…", t, false, import_cookie)),
+                    .child(button_tx("import-cookie", "Import cookies.txt…", &p, Btn::Secondary, import_cookie)),
             );
-            let mut list = col().key("cookies").gap(1.0);
+            let mut list = col().key("cookies").gap(design::space::SM);
             for (i, c) in s.cookies.iter().enumerate() {
                 let name = c.name.clone();
                 list = list.child(
-                    row().key(format!("cookie-{i}")).h(32.0).px(space::S3).gap(space::S3).center_y().fill(t.card)
-                        .child(text(name.clone()).font(type_::LABEL).color(t.text).grow(1.0))
-                        .child(button("cookie-del", "Remove", t, false, move |s: &mut AppState| {
+                    row()
+                        .key(format!("cookie-{i}"))
+                        .h(44.0)
+                        .px(design::space::SM)
+                        .gap(design::space::SM)
+                        .items_center()
+                        .radius(design::radius::MD)
+                        .fill(p.surface_container)
+                        .child(design::tile(&p, "◎", design::Tone::Secondary, 28.0))
+                        .child(text(name.clone()).font(design::type_::LABEL).color(p.text).grow(1.0))
+                        .child(button("cookie-del", "Remove", &p, Btn::Danger, move |s: &mut AppState| {
                             let _ = commands::delete_cookie(compat::app_handle(), name.clone());
-                            s.cookies = commands::list_cookies(compat::app_handle()).into_iter()
-                                .map(|c| CookieRow { name: c.name, path: c.path }).collect();
+                            s.cookies = commands::list_cookies(compat::app_handle())
+                                .into_iter()
+                                .map(|c| CookieRow { name: c.name, path: c.path })
+                                .collect();
                         })),
                 );
             }
-            root = root.child(list);
+            pane = pane.child(list);
         }
         3 => {
-            root = root.child(button_tx("export-dump", "Export backup…", t, false, export_dump));
-            root = root.child(button_tx("import-dump", "Import backup…", t, false, import_dump));
+            pane = pane.child(
+                row().gap(design::space::SM)
+                    .child(button_tx("export-dump", "Export backup…", &p, Btn::Secondary, export_dump))
+                    .child(button_tx("import-dump", "Import backup…", &p, Btn::Primary, import_dump)),
+            );
+            pane = pane.child(text("Backups carry settings, cookies, the queue and the download ledger.".to_string()).font(design::type_::META).color(p.text_secondary));
         }
         _ => {
-            root = root.child(text("Video Plucker 6.0.2".to_string()).font(type_::TITLE).color(t.text));
-            root = root.child(text("A native desktop app for turning video links into files.".to_string()).font(type_::BODY).color(t.text_secondary));
-            root = root.child(button("terms", "Terms of Use", t, false, |s: &mut AppState| s.terms_open = true));
+            pane = pane.child(
+                row().items_center().gap(design::space::SM)
+                    .child(design::brand(&p, env!("CARGO_PKG_VERSION")))
+                    .child(design::pill(&p, "Unstable", design::Tone::Tertiary)),
+            );
+            pane = pane.child(text("A native desktop app for turning video links into files.".to_string()).font(design::type_::BODY).color(p.text_secondary));
+            pane = pane.child(button("terms", "Terms of Use", &p, Btn::Secondary, |s: &mut AppState| s.terms_open = true));
         }
     }
+    root = root.child(pane);
     root
+}
+
+fn setting_row(p: &design::Palette, title: &str, subtitle: &str, control: El) -> El {
+    row()
+        .w_full()
+        .min_h(56.0)
+        .padding(design::space::SM)
+        .gap(design::space::MD)
+        .items_center()
+        .child(
+            col().grow(1.0).shrink().gap(2.0)
+                .child(text(title.to_string()).font(design::type_::TITLE).color(p.text))
+                .child(text(subtitle.to_string()).font(design::type_::META).color(p.text_secondary)),
+        )
+        .child(control)
 }
 
 fn theme_index(m: &str) -> usize {
@@ -1583,36 +2067,73 @@ fn import_dump(s: &mut AppState, tx: &mut Tx) {
     });
 }
 
-fn terms_dialog(t: tok::Theme) -> El {
-    el().key("terms-backdrop").absolute(0.0, 0.0).w_full().h_full().center()
-        .fill(rune::Color::BLACK.alpha(0.4))
+fn terms_dialog(p: design::Palette) -> El {
+    el()
+        .key("terms-backdrop")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .center()
+        .fill(p.scrim)
         .child(
-            col().key("terms-dialog").role("dialog").label("Terms of Use").modal(true, |s: &mut AppState| {
-                s.settings.terms_accepted = true;
-                s.terms_open = false;
-                s.persist_settings();
-            }).w(440.0).padding(space::S6).gap(space::S3).fill(t.card).radius(radius::LG)
-                .shadow(8.0, 28.0, t.shadow)
-                .child(text("Terms of Use".to_string()).font(type_::TITLE).color(t.text))
-                .child(text("Video Plucker downloads videos you choose, to your own device. You are responsible for the content you download and for complying with the terms of the sites you use. Your cookies stay on this device.".to_string())
-                    .font(type_::BODY).color(t.text_secondary).wrap().w_full())
-                .child(button("terms-accept", "Accept", t, true, |s: &mut AppState| {
+            col()
+                .key("terms-dialog")
+                .role("dialog")
+                .label("Terms of Use")
+                .modal(true, |s: &mut AppState| {
                     s.settings.terms_accepted = true;
                     s.terms_open = false;
                     s.persist_settings();
-                })),
+                })
+                .w(460.0)
+                .padding(design::space::LG)
+                .gap(design::space::MD)
+                .fill(p.surface)
+                .radius(design::radius::CARD)
+                .border(1.0, p.outline)
+                .shadow(8.0, 28.0, p.shadow)
+                .child(
+                    row().items_center().gap(design::space::SM)
+                        .child(design::brand(&p, env!("CARGO_PKG_VERSION"))),
+                )
+                .child(text("Terms of Use".to_string()).font(design::type_::PAGE).color(p.text))
+                .child(
+                    text("Video Plucker downloads videos you choose, to your own device. You are responsible for the content you download and for complying with the terms of the sites you use. Your cookies stay on this device.".to_string())
+                        .font(design::type_::BODY)
+                        .color(p.text_secondary)
+                        .wrap()
+                        .w_full(),
+                )
+                .child(
+                    row().justify_end()
+                        .child(button("terms-accept", "Accept", &p, Btn::Primary, |s: &mut AppState| {
+                            s.settings.terms_accepted = true;
+                            s.terms_open = false;
+                            s.persist_settings();
+                        })),
+                ),
         )
 }
 
-fn update_banner(s: &AppState, t: tok::Theme) -> El {
+fn update_banner(s: &AppState, p: design::Palette) -> El {
     let version = s.update.as_ref().map(|u| u.version.clone()).unwrap_or_default();
-    el().key("update-banner").absolute(0.0, 44.0).w_full().px(space::S3).py(space::S2)
-        .fill(t.indicator)
+    el()
+        .key("update-banner")
+        .absolute(0.0, 44.0)
+        .w_full()
+        .px(design::space::MD)
+        .py(design::space::SM)
+        .fill(p.primary_container)
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.primary.alpha(0.4))
         .child(
-            row().key("update-row").w_full().gap(space::S3).center_y()
-                .child(text(format!("Version {version} is available").to_string()).font(type_::LABEL).color(t.text).grow(1.0))
-                .child(button_tx("update-install", "Install", t, true, install_update))
-                .child(button("update-later", "Later", t, false, |s: &mut AppState| s.update = None)),
+            row()
+                .key("update-row")
+                .w_full()
+                .gap(design::space::SM)
+                .items_center()
+                .child(text(format!("Version {version} is available")).font(design::type_::LABEL).color(p.on_primary_container).grow(1.0))
+                .child(button_tx("update-install", "Install", &p, Btn::Primary, install_update))
+                .child(button("update-later", "Later", &p, Btn::Secondary, |s: &mut AppState| s.update = None)),
         )
 }
 
@@ -1730,6 +2251,8 @@ pub fn spec() -> AppSpec<AppState> {
             ("terms", |s| s.terms_open = true),
             ("night-owl", |s| { seen_terms(s); s.settings.theme_mode = "dark".into(); }),
         ],
+        fonts: &[include_bytes!("../assets/fonts/HankenGrotesk.ttf") as &[u8]],
+        families: ("Hanken Grotesk", "ui-monospace"),
         ..AppSpec::new("Video Plucker", (920.0, 680.0), || unreachable!(), view)
     };
     spec.on_key = Some(on_key);
