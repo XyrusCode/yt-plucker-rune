@@ -4,6 +4,21 @@ All notable changes to Video Plucker (Desktop) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-alpha.2] - 2026-12-08
+
+### Changed
+- The UI implements the Stitch **Cobalt & Obsidian** design system (design
+  spec in `docs/stitch-design-spec.md`): obsidian-indigo surfaces, cobalt
+  primary, teal/amber/rose transfer states, Hanken Grotesk, a 240 pt rail with
+  a session widget, page headers and card-grouped views.
+- Rune is bumped to the latest `dev` revision from Anomaly
+  (`554c6fd6`), with all eight `[patch.crates-io]` entries at the same rev.
+
+### Fixed
+- **VK Saved** now reads Watch Later through `fave.get` on api.vk.com with
+  the web token, paginated and de-duplicated, accepting either `remixsid` or
+  `remixdsid`. The HTML route returns a login form even with valid cookies.
+
 ## [1.0.0-alpha.1] - <PII type="DATE" id="109"/>
 
 This repository is the unstable Rune experiment, split out of the stable desktop app.
