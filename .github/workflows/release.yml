@@ -36,7 +36,10 @@ jobs:
         run: |
           version=$(grep -m1 '^version = ' src-tauri/Cargo.toml | cut -d'"' -f2)
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          highest=$(gh release list --limit 100 --json tagName --jq '.[].tagName' | sed 's/^v//' | sort -V | tail -1)
+          # Compare within this app's major line: the repo also carries the stable
+          # Tauri app's releases (5.x/6.x), which must not outrank a Rune 1.x prerelease.
+          major=${version%%.*}
+          highest=$(gh release list --limit 100 --json tagName --jq '.[].tagName' | sed 's/^v//' | awk -F. -v m="$major" '$1 == m' | sort -V | tail -1)
           if [ -n "$highest" ] && [ "$version" != "$highest" ] && [ "$(printf '%s\n%s\n' "$version" "$highest" | sort -V | tail -1)" = "$highest" ]; then
             echo "::error::Version $version is not above the latest release ($highest). A version number is used once: pick a higher one."
             exit 1
