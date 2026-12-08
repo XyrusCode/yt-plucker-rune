@@ -186,12 +186,23 @@ jobs:
           version="${{ needs.check.outputs.version }}"
           root="pkg"
           mkdir -p "$root/DEBIAN" "$root/usr/bin" "$root/usr/share/applications"
+          mkdir -p "$root/usr/lib/yt-plucker-rune"
           mkdir -p "$root/usr/share/icons/hicolor/32x32/apps" \
                    "$root/usr/share/icons/hicolor/128x128/apps" \
                    "$root/usr/share/icons/hicolor/256x256/apps" \
                    "$root/usr/share/icons/hicolor/256x256@2/apps"
-          cp target/release/yt-plucker-rune binaries/yt-dlp binaries/ffmpeg "$root/usr/bin/"
-          cp -R src-tauri/yt-dlp-plugins "$root/usr/bin/"
+          # Payload lives under /usr/lib, never /usr/bin: the stable video-plucker package
+          # owns /usr/bin/ffmpeg and /usr/bin/yt-dlp, and a second owner makes the two
+          # packages impossible to install together. The engine resolves its sidecars and
+          # plugin directory from the executable's own directory, so keeping them beside
+          # the binary is all it needs.
+          cp target/release/yt-plucker-rune binaries/yt-dlp binaries/ffmpeg "$root/usr/lib/yt-plucker-rune/"
+          cp -R src-tauri/yt-dlp-plugins "$root/usr/lib/yt-plucker-rune/"
+          cat > "$root/usr/bin/yt-plucker-rune" <<'EOF'
+          #!/bin/sh
+          exec /usr/lib/yt-plucker-rune/yt-plucker-rune "$@"
+          EOF
+          chmod 755 "$root/usr/bin/yt-plucker-rune"
           # The Rune build has its own launcher ID and icon names; no scheme handler
           # and no 5.x alias — the two apps are independent.
           cp scripts/yt-plucker-rune.desktop "$root/usr/share/applications/yt-plucker-rune.desktop"
@@ -226,6 +237,95 @@ jobs:
           dpkg-deb -c "yt-plucker-rune_${version}_amd64.deb" > "$RUNNER_TEMP/deb-contents.txt"
           grep -q '/usr/share/applications/yt-plucker-rune.desktop' "$RUNNER_TEMP/deb-contents.txt"
           grep -q '/usr/share/icons/hicolor/128x128/apps/yt-plucker-rune.png' "$RUNNER_TEMP/deb-contents.txt"
+          grep -q './usr/lib/yt-plucker-rune/yt-plucker-rune' "$RUNNER_TEMP/deb-contents.txt"
+          grep -q './usr/bin/yt-plucker-rune' "$RUNNER_TEMP/deb-contents.txt"
+          # The payload must not claim a path the stable package owns.
+          if grep -qE './usr/bin/(ffmpeg|yt-dlp)
+          dpkg-deb --ctrl-tarfile "yt-plucker-rune_${version}_amd64.deb" | tar -xO ./postinst |
+            grep -q 'update-desktop-database'
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ runner.os }}
+          path: |
+            yt-plucker-rune_*.exe
+            scripts/yt-plucker-rune_*.exe
+            *.dmg
+            *.deb
+          if-no-files-found: error
+
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Extract release notes
+        id: notes
+        run: |
+          version="${{ needs.check.outputs.version }}"
+          body=$(awk -v v="$version" '
+            BEGIN { found = 0 }
+            /^## \[/ {
+              if (found) exit
+              if ($0 ~ ("^## \\[" v "\\]")) { found = 1; next }
+            }
+            found { print }
+          ' CHANGELOG.md)
+          if [ -z "$body" ]; then body="No release notes available for v$version."; fi
+          {
+            echo "body<<EOF"
+            echo "$body"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build updater manifest
+        id: manifest
+        run: |
+          set -euo pipefail
+          version="${{ needs.check.outputs.version }}"
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${version}"
+          win="yt-plucker-rune_${version}_x64-setup.exe"
+          mac="yt-plucker-rune_${version}_x64.dmg"
+          lin="yt-plucker-rune_${version}_amd64.deb"
+          win_sha=$(sha256sum "dist/$win" | cut -d' ' -f1)
+          mac_sha=$(sha256sum "dist/$mac" | cut -d' ' -f1)
+          lin_sha=$(sha256sum "dist/$lin" | cut -d' ' -f1)
+          jq -n \
+            --arg v "$version" --arg base "$base" \
+            --arg win "$win" --arg mac "$mac" --arg lin "$lin" \
+            --arg ws "$win_sha" --arg ms "$mac_sha" --arg ls "$lin_sha" \
+            '{
+              version: $v,
+              notes: "Video Plucker Rune (unstable) " + $v,
+              platforms: {
+                "windows-x86_64": { signature: "", checksum: $ws, url: ($base + "/" + $win) },
+                "darwin-x86_64":  { signature: "", checksum: $ms, url: ($base + "/" + $mac) },
+                "linux-x86_64":   { signature: "", checksum: $ls, url: ($base + "/" + $lin) }
+              }
+            }' > dist/latest.json
+          echo "wrote dist/latest.json"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "v${{ needs.check.outputs.version }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --prerelease \
+            --title "Video Plucker Rune (unstable) v${{ needs.check.outputs.version }}" \
+            --notes "${{ steps.notes.outputs.body }}" \
+            dist/*
+
+ "$RUNNER_TEMP/deb-contents.txt"; then
+            echo "::error::The Rune package must not install ffmpeg or yt-dlp into /usr/bin"
+            exit 1
+          fi
           dpkg-deb --ctrl-tarfile "yt-plucker-rune_${version}_amd64.deb" | tar -xO ./postinst |
             grep -q 'update-desktop-database'
 
