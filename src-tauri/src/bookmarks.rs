@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::redirect::Policy;
+use scraper::{Html, Selector};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
@@ -735,6 +736,305 @@ async fn tiktok_item_list(
 // -----------------------------------------------------------------------------------
 // VK
 // -----------------------------------------------------------------------------------
+
+/// VK's Saved list is Watch Later, read through the user-token method
+/// `fave.get` on api.vk.com. The mobile page cannot be scraped: it answers
+/// with a login form even when the cookies are valid, so the API is the read.
+const VK_WEB_TOKEN: &str = "https://vkvideo.ru/al_video.php?act=web_token";
+const VK_FAVE_GET: &str = "https://api.vk.com/method/fave.get";
+const VK_API_VERSION: &str = "5.199";
+const VK_PAGE_SIZE: u32 = 100;
+const VK_MAX_ITEMS: usize = 1000;
+
+async fn fetch_vk(cookies: &Cookies) -> Result<(Vec<SavedItem>, bool), String> {
+    // VK and VK Video share one login: either session cookie proves it.
+    let signed_in = ["remixsid", "remixdsid"]
+        .iter()
+        .any(|name| cookies.get(*name).map(|v| !v.trim().is_empty()).unwrap_or(false));
+    if !signed_in {
+        return Err(not_signed_in(Site::Vk));
+    }
+    let token = vk_web_token(cookies).await?;
+    let mut items: Vec<SavedItem> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut offset: u32 = 0;
+    let mut total: u32 = 0;
+    loop {
+        let page = vk_fave_page(&token, offset).await?;
+        total = page.total;
+        let count = page.items.len() as u32;
+        push_vk_items(&mut seen, &mut items, page.items);
+        offset = offset.saturating_add(VK_PAGE_SIZE);
+        if count == 0 || offset >= total || items.len() >= VK_MAX_ITEMS {
+            break;
+        }
+    }
+    let truncated = (total as usize) > items.len() || items.len() >= VK_MAX_ITEMS;
+    Ok((items, truncated))
+}
+
+/// Exchange the session cookies for a web access token. The token is never
+/// logged or returned in an error message.
+async fn vk_web_token(cookies: &Cookies) -> Result<String, String> {
+    let response = client()
+        .post(VK_WEB_TOKEN)
+        .headers(headers(&[
+            ("user-agent", DESKTOP_USER_AGENT),
+            ("cookie", cookie_header(cookies).as_str()),
+            ("referer", "https://vkvideo.ru/"),
+        ]))
+        .form(&[("version", "1"), ("app_id", "52461373")])
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = response.status();
+    if status.is_redirection() {
+        return Err(VK_RATE_LIMITED.to_string());
+    }
+    if !status.is_success() {
+        return Err(format!("HTTP {} from VK", status.as_u16()));
+    }
+    let body = response.text().await.map_err(|e| e.to_string())?;
+    parse_vk_access_token(&body).ok_or_else(|| VK_CHALLENGE.to_string())
+}
+
+async fn vk_fave_page(token: &str, offset: u32) -> Result<VkPage, String> {
+    let count = VK_PAGE_SIZE.to_string();
+    let offset = offset.to_string();
+    let response = client()
+        .get(VK_FAVE_GET)
+        .headers(headers(&[("user-agent", DESKTOP_USER_AGENT)]))
+        .query(&[
+            ("access_token", token),
+            ("v", VK_API_VERSION),
+            ("item_type", "video"),
+            ("count", count.as_str()),
+            ("offset", offset.as_str()),
+        ])
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = response.status();
+    if status.is_redirection() {
+        return Err(VK_RATE_LIMITED.to_string());
+    }
+    if !status.is_success() {
+        return Err(format!("HTTP {} from VK", status.as_u16()));
+    }
+    let body = response.text().await.map_err(|e| e.to_string())?;
+    parse_vk_fave_page(&body)
+}
+
+/// Markers of VK's bot check, which it serves with a plain 200.
+///
+/// `showcaptcha` and `captcha` are VK's own asset and script names rather
+/// than prose, so they survive a copy change. None of them appear in
+/// ordinary favourites markup, which is what keeps a genuinely empty list
+/// empty.
+fn is_vk_challenge(html: &str) -> bool {
+    let lower = html.to_lowercase();
+    ["showcaptcha", "captcha", "confirm you are not a robot", "not a robot"]
+        .iter()
+        .any(|marker| lower.contains(marker))
+}
+
+fn not_signed_in(site: Site) -> String {
+    format!(
+        "Not signed in to {}. Import that site's cookies.txt in Settings, then try again.",
+        site.label()
+    )
+}
+
+// -----------------------------------------------------------------------------------
+// Parsers
+// -----------------------------------------------------------------------------------
+
+/// The first error X reports in a GraphQL response.
+fn graphql_error(body: &str) -> Option<String> {
+    let root: Value = serde_json::from_str(body).ok()?;
+    let errors = root.get("errors")?.as_array()?;
+    let first = errors.first()?;
+    let message = first.get("message").and_then(Value::as_str).unwrap_or("");
+    Some(if message.is_empty() {
+        "request rejected".to_string()
+    } else {
+        message.to_string()
+    })
+}
+
+fn parse_twitter_bookmarks(body: &str) -> Vec<SavedItem> {
+    let mut items = Vec::new();
+    let Ok(root) = serde_json::from_str::<Value>(body) else {
+        return items;
+    };
+    let Some(instructions) = twitter_instructions(&root) else {
+        return items;
+    };
+    for instruction in instructions.as_array().into_iter().flatten() {
+        let Some(entries) = instruction.get("entries").and_then(Value::as_array) else {
+            continue;
+        };
+        for entry in entries {
+            let entry_id = entry.get("entryId").and_then(Value::as_str).unwrap_or("");
+            if !entry_id.starts_with("tweet-") {
+                continue;
+            }
+            let Some(result) = tweet_result(entry) else {
+                continue;
+            };
+            let Some(legacy) = result.get("legacy") else {
+                continue;
+            };
+            let tweet_id = legacy
+                .get("id_str")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| entry_id.trim_start_matches("tweet-").to_string());
+            let entities = legacy
+                .get("extended_entities")
+                .or_else(|| legacy.get("entities"));
+            let thumbnail = entities
+                .and_then(|e| e.get("media"))
+                .and_then(|m| m.get(0))
+                .and_then(|m| m.get("media_url_https"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && !s.contains("t.co"))
+                .map(String::from);
+            items.push(SavedItem {
+                id: tweet_id.clone(),
+                site: Site::Twitter.key().to_string(),
+                url: format!("https://x.com/i/status/{tweet_id}"),
+                title: legacy
+                    .get("full_text")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("X post")
+                    .to_string(),
+                author: twitter_author_label(result),
+                thumbnail_url: thumbnail,
+                duration_seconds: None,
+            });
+        }
+    }
+    items
+}
+
+/// The bookmark timeline's instructions, from whichever of X's two response
+/// shapes arrived.
+fn twitter_instructions(root: &Value) -> Option<&Value> {
+    let data = root.get("data")?;
+    let timeline = data
+        .get("bookmark_timeline")
+        .or_else(|| {
+            data.get("search_by_raw_query")
+                .and_then(|q| q.get("bookmarks_search_timeline"))
+        })?;
+    timeline.get("timeline")?.get("instructions")
+}
+
+fn tweet_result(entry: &Value) -> Option<&Value> {
+    let result = entry
+        .get("content")
+        .and_then(|c| c.get("itemContent"))
+        .and_then(|c| c.get("tweet_results"))
+        .and_then(|r| r.get("result"))?;
+    // Unhydrated tweets arrive wrapped in a { tweet: ... } box.
+    Some(
+        result
+            .get("tweet")
+            .or_else(|| result.get("tweetWithVisibilityResults").and_then(|t| t.get("tweet")))
+            .unwrap_or(result),
+    )
+}
+
+fn twitter_author_label(result: &Value) -> Option<String> {
+    let user = result
+        .get("core")
+        .and_then(|c| c.get("user_results"))
+        .and_then(|u| u.get("result"))?;
+    let legacy = user.get("legacy");
+    let name = legacy
+        .and_then(|l| l.get("name"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let handle = legacy
+        .and_then(|l| l.get("screen_name"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            user.get("rest_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        });
+    match (name, handle) {
+        (Some(name), Some(handle)) => Some(format!("{name} (@{handle})")),
+        (Some(name), None) => Some(name.to_string()),
+        (None, Some(handle)) => Some(format!("@{handle}")),
+        (None, None) => None,
+    }
+}
+
+fn parse_tiktok_item_list(body: &str) -> Vec<SavedItem> {
+    let mut items = Vec::new();
+    let Ok(root) = serde_json::from_str::<Value>(body) else {
+        return items;
+    };
+    let Some(list) = root.get("itemList").and_then(Value::as_array) else {
+        return items;
+    };
+    for entry in list {
+        let id = entry.get("id").and_then(Value::as_str).unwrap_or("");
+        if id.is_empty() {
+            continue;
+        }
+        let author = entry.get("author");
+        let unique_id = author
+            .and_then(|a| a.get("uniqueId"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let nickname = author
+            .and_then(|a| a.get("nickname"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let author_label = match (nickname, unique_id.is_empty()) {
+            (Some(nickname), false) => Some(format!("{nickname} (@{unique_id})")),
+            (None, false) => Some(format!("@{unique_id}")),
+            (Some(nickname), true) => Some(nickname.to_string()),
+            (None, true) => None,
+        };
+        let video = entry.get("video");
+        let duration = video
+            .and_then(|v| v.get("duration"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let cover = video
+            .and_then(|v| v.get("cover"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let url = if unique_id.is_empty() {
+            format!("https://www.tiktok.com/video/{id}")
+        } else {
+            format!("https://www.tiktok.com/@{unique_id}/video/{id}")
+        };
+        items.push(SavedItem {
+            id: id.to_string(),
+            site: Site::TikTok.key().to_string(),
+            url,
+            title: entry
+                .get("desc")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("TikTok video")
+                .to_string(),
+            author: author_label,
+            thumbnail_url: cover,
+            duration_seconds: (duration > 0).then_some(duration as u64),
+        });
+    }
+    items
+}
 
 /// One page of `fave.get`: the videos and the account's total saved count.
 #[derive(Debug)]
