@@ -1,6 +1,7 @@
 mod bookmarks;
 mod commands;
 mod compat;
+mod design;
 mod dump;
 mod engine;
 mod errors;
