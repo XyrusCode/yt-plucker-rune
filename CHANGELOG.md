@@ -4,6 +4,14 @@ All notable changes to Video Plucker (Desktop) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-alpha.4]
+
+### Changed
+- A larger type ramp across the UI (body 14, label 13, meta 12 pt) and a
+  brighter muted text colour, so dense rows stay comfortable on the obsidian
+  ground.
+- Taller controls (44 pt) and a taller URL field to match the larger text.
+
 ## [1.0.0-alpha.3]
 
 ### Fixed
