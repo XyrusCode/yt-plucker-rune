@@ -58,7 +58,7 @@ pub fn dark() -> Palette {
         border_subtle: c("#1D2236"),
         text: c("#F8FAFC"),
         text_secondary: c("#A3B1CC"),
-        text_muted: c("#6B7A99"),
+        text_muted: c("#8A97B0"),
         primary: c("#4F7DFF"),
         primary_hover: c("#6891FF"),
         on_primary: c("#FFFFFF"),
@@ -151,17 +151,17 @@ pub mod radius {
 pub mod type_ {
     use rune::tok::TextStyle;
 
-    pub const BRAND: TextStyle = TextStyle::new(18.0, 600.0);
-    pub const PAGE: TextStyle = TextStyle::new(20.0, 600.0);
-    pub const TITLE: TextStyle = TextStyle::new(15.0, 600.0);
-    pub const BODY: TextStyle = TextStyle::new(13.0, 400.0);
-    pub const LABEL: TextStyle = TextStyle::new(12.0, 500.0);
-    pub const META: TextStyle = TextStyle::new(11.0, 400.0);
-    pub const SECTION: TextStyle = TextStyle::new(11.0, 600.0);
-    pub const METRIC: TextStyle = TextStyle::new(24.0, 600.0).features("'tnum' 1");
-    pub const NUMERIC: TextStyle = TextStyle::new(12.0, 500.0).features("'tnum' 1");
-    pub const BUTTON: TextStyle = TextStyle::new(13.0, 500.0);
-    pub const GLYPH: TextStyle = TextStyle::new(16.0, 600.0);
+    pub const BRAND: TextStyle = TextStyle::new(19.0, 600.0);
+    pub const PAGE: TextStyle = TextStyle::new(22.0, 600.0);
+    pub const TITLE: TextStyle = TextStyle::new(16.0, 600.0);
+    pub const BODY: TextStyle = TextStyle::new(14.0, 400.0);
+    pub const LABEL: TextStyle = TextStyle::new(13.0, 500.0);
+    pub const META: TextStyle = TextStyle::new(12.0, 400.0);
+    pub const SECTION: TextStyle = TextStyle::new(12.0, 600.0);
+    pub const METRIC: TextStyle = TextStyle::new(26.0, 600.0).features("'tnum' 1");
+    pub const NUMERIC: TextStyle = TextStyle::new(13.0, 500.0).features("'tnum' 1");
+    pub const BUTTON: TextStyle = TextStyle::new(14.0, 500.0);
+    pub const GLYPH: TextStyle = TextStyle::new(17.0, 600.0);
 }
 
 /// Semantic tone for pills and tiles.
