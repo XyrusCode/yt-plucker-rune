@@ -1,6 +1,6 @@
 [package]
 name = "yt-plucker-rune"
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.3"
 description = "Video Plucker Rune (unstable) — native GPU UI; downloads are not available"
 authors = ["Prince Shammah"]
 edition = "2021"

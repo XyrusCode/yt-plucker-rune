@@ -4,6 +4,19 @@ All notable changes to Video Plucker (Desktop) are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-alpha.3]
+
+### Fixed
+- The Linux `.deb` no longer installs `ffmpeg`, `yt-dlp` or the plugin
+  directory into `/usr/bin`, where the stable `video-plucker` package already
+  owns them and made the two packages impossible to install together. The
+  payload now lives in `/usr/lib/yt-plucker-rune` behind a small
+  `/usr/bin/yt-plucker-rune` launcher, so both apps install side by side.
+
+### Added
+- A release check fails the build if the package ever claims
+  `/usr/bin/ffmpeg` or `/usr/bin/yt-dlp` again.
+
 ## [1.0.0-alpha.2] - 2026-12-08
 
 ### Changed
